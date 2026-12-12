@@ -1,0 +1,52 @@
+name: ChronoGuard QNX 8.0 Real-Time Release Gate
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run ChronoGuard deterministic engine tests
+        run: python3 -m unittest discover -s tests -v
+      - name: Verify clean package install and CLI
+        run: |
+          python3 -m pip install --no-build-isolation --no-deps -e .
+          chronoguard --help
+      - name: Verify React dashboard TypeScript & Vite build
+        working-directory: dashboard
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+  qnx8-realtime-gate:
+    needs: unit-tests
+    runs-on: [self-hosted, qnx8]
+    if: vars.QNX_TARGET_HOST != ''
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cross-compile QNX 8.0 target binaries
+        run: |
+          source /opt/qnx/qnx800/qnxsdp-env.sh
+          make -C target
+      - name: Execute ChronoGuard Release Quality Gate on QNX 8.0
+        run: |
+          python3 -m chronoguard \
+            --host "${{ vars.QNX_TARGET_HOST }}" \
+            --port "${{ vars.QNX_TARGET_PORT || '2222' }}" \
+            check \
+            --contract chronoguard.example.json \
+            --baseline-mode baseline \
+            --candidate-mode "${{ inputs.candidate_mode || 'baseline' }}"
+      - name: Upload Forensic Evidence Bundle & JUnit XML
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chronoguard-forensic-bundle
+          path: runs/
