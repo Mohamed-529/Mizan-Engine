@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Node / Dashboard
+dashboard/node_modules/
+dashboard/dist/
+
+# Forensic run captures & QNX traces / compiled binaries
+runs/
+*.kev
+**/build/
+.env
+*.pem
+id_qnx*
