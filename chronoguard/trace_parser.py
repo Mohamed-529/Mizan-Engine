@@ -222,3 +222,115 @@ def parse_traceprinter_file(
                                 pid,
                                 tid,
                                 f"Scheduling ready-queue wait {dt_us:.1f} us (prio={prio})",
+                            )
+
+                    elif prev_state == "THRUNNING" and ev_name != "THRUNNING":
+                        running_total_cycles += dt
+                        if ev_name == "THREADY":
+                            preemption_count += 1
+
+                    elif prev_state in ("THSEND", "THREPLY") and ev_name in ("THREADY", "THRUNNING"):
+                        ipc_total_cycles += dt
+                        ipc_count += 1
+                        if dt > ipc_max_cycles:
+                            ipc_max_cycles = dt
+                        if dt_us >= 400.0:
+                            record_evidence(
+                                t_cyc,
+                                cpu,
+                                ev_class,
+                                f"{prev_state}->{ev_name}",
+                                pid,
+                                tid,
+                                f"IPC send/reply block {dt_us:.1f} us",
+                            )
+
+                    elif prev_state in ("THMUTEX", "THCONDVAR", "THSEM") and ev_name in (
+                        "THREADY",
+                        "THRUNNING",
+                    ):
+                        mutex_total_cycles += dt
+                        mutex_count += 1
+                        if dt > mutex_max_cycles:
+                            mutex_max_cycles = dt
+                        if dt_us >= 300.0:
+                            record_evidence(
+                                t_cyc,
+                                cpu,
+                                ev_class,
+                                f"{prev_state}->{ev_name}",
+                                pid,
+                                tid,
+                                f"Synchronization block ({prev_state}) {dt_us:.1f} us (prio={prio})",
+                            )
+
+            # Track THMUTEX-blocked target threads for priority inversion detection
+            if is_target and ev_name == "THMUTEX" and prio > 0:
+                mutex_blocked_targets[key] = (prio, t_cyc)
+                pi_counted_episode[key] = False
+            elif key in mutex_blocked_targets and ev_name != "THMUTEX":
+                mutex_blocked_targets.pop(key, None)
+                pi_counted_episode.pop(key, None)
+
+            # Detect priority inversion signature: while a high-prio target thread is blocked
+            # on THMUTEX, a lower-priority non-idle thread (prio > 0) runs on a CPU
+            if ev_name == "THRUNNING":
+                cpu_running[cpu] = (pid, tid, prio)
+                if prio > 0 and mutex_blocked_targets:
+                    for b_key, (b_prio, _b_t) in list(mutex_blocked_targets.items()):
+                        if b_key != key and prio < b_prio and not pi_counted_episode.get(b_key, False):
+                            pi_events += 1
+                            pi_counted_episode[b_key] = True
+                            record_evidence(
+                                t_cyc,
+                                cpu,
+                                ev_class,
+                                "PRIORITY_INVERSION",
+                                b_key[0],
+                                b_key[1],
+                                f"Target pid={b_key[0]} tid={b_key[1]} (prio={b_prio}) blocked on THMUTEX while lower-prio pid={pid} tid={tid} (prio={prio}) ran on CPU:{cpu:02d}",
+                            )
+
+            state_entry[key] = (ev_name, t_cyc, prio)
+
+    duration_us = 0.0
+    if first_t is not None and last_t is not None and last_t >= first_t:
+        duration_us = round(cycles_to_us(last_t - first_t), 2)
+
+    integrity_ok = True
+    if total_events == 0:
+        integrity_ok = False
+        warnings.append("No valid QNX kernel trace events were decoded from traceprinter output.")
+    if dropped_buffers > 0:
+        integrity_ok = False
+        warnings.append(f"Kernel trace reported {dropped_buffers} dropped buffer(s); trace is incomplete.")
+    if resolved_pid is not None and (ready_wait_count + ipc_count + mutex_count) == 0 and running_total_cycles == 0:
+        warnings.append(
+            f"Target PID {resolved_pid} had no THREAD scheduling transitions in trace window; verify tracelogger timing."
+        )
+
+    return TraceSummary(
+        trace_file=str(path),
+        total_events=total_events,
+        duration_us=duration_us,
+        cycles_per_sec=cps,
+        target_pid=resolved_pid,
+        thread_names=thread_names,
+        ready_wait_total_us=round(cycles_to_us(ready_wait_total_cycles), 2),
+        ready_wait_max_us=round(cycles_to_us(ready_wait_max_cycles), 2),
+        ready_wait_count=ready_wait_count,
+        running_total_us=round(cycles_to_us(running_total_cycles), 2),
+        ipc_send_reply_total_us=round(cycles_to_us(ipc_total_cycles), 2),
+        ipc_send_reply_max_us=round(cycles_to_us(ipc_max_cycles), 2),
+        ipc_send_reply_count=ipc_count,
+        mutex_block_total_us=round(cycles_to_us(mutex_total_cycles), 2),
+        mutex_block_max_us=round(cycles_to_us(mutex_max_cycles), 2),
+        mutex_block_count=mutex_count,
+        preemption_count=preemption_count,
+        priority_inversion_events=pi_events,
+        usr_job_starts=usr_starts,
+        usr_job_ends=usr_ends,
+        integrity_ok=integrity_ok,
+        integrity_warnings=warnings,
+        key_evidence=evidence,
+    )
