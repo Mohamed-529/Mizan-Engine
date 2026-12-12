@@ -71,3 +71,76 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!selectedId) return;
+    setLoading(true);
+    fetch(`/api/runs/${encodeURIComponent(selectedId)}`)
+      .then((r) => r.json())
+      .then((data) => {
+        if (data.report) setDetail(data);
+      })
+      .finally(() => setLoading(false));
+  }, [selectedId]);
+
+  const executeLiveRun = async () => {
+    setRunningLive(true);
+    setRunError(null);
+    try {
+      const body =
+        execType === "custom_binary"
+          ? {
+              execution_type: "custom_binary",
+              name: "custom-qnx-binary",
+              baseline_binary: baselineBinary,
+              candidate_binary: candidateBinary,
+              baseline_args: customArgs,
+              candidate_args: customArgs,
+              inject_interferer: injectInterferer,
+              deadline_us: deadlineUs,
+              runs: 2,
+              iterations: 45,
+              warmup: 10,
+            }
+          : {
+              execution_type: "reference",
+              baseline_mode: "baseline",
+              candidate_mode: candidateMode,
+              inject_interferer: injectInterferer,
+              deadline_us: deadlineUs,
+              runs: 2,
+              iterations: 45,
+              warmup: 10,
+            };
+      const res = await fetch("/api/runs/execute", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setRunError(data.error || "Live QNX execution failed");
+      } else {
+        setDetail(data);
+        setSelectedId(data.report.run_id);
+        await fetchIndex();
+      }
+    } catch (err) {
+      setRunError(String(err));
+    } finally {
+      setRunningLive(false);
+    }
+  };
+
+  const timelineData = useMemo(() => {
+    if (!detail) return [];
+    const base = detail.samples.baseline || [];
+    const cand = detail.samples.candidate || [];
+    const len = Math.max(base.length, cand.length);
+    const out = [];
+    for (let i = 0; i < len; i++) {
+      out.push({
+        job: i,
+        baseline: base[i] ? Number(base[i].total_us.toFixed(1)) : null,
+        candidate: cand[i] ? Number(cand[i].total_us.toFixed(1)) : null,
+      });
+    }
+    return out;
