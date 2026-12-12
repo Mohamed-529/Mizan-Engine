@@ -364,3 +364,76 @@ export default function App() {
                   href={`/api/runs/${encodeURIComponent(report.run_id)}/artifact/report.json`}
                 >
                   <Download size={13} /> JSON Bundle
+                </a>
+              </div>
+            </div>
+
+            <div className="env-strip mono">
+              <span>
+                <Cpu size={12} style={{ verticalAlign: "middle", marginRight: 4 }} />
+                <strong>{report.environment.target_uname}</strong>
+              </span>
+              <span>
+                Clock: <strong>{(report.environment.cycles_per_sec / 1e9).toFixed(3)} GHz</strong>
+              </span>
+              <span>
+                Trace Events:{" "}
+                <strong>{report.candidate_trace?.total_events.toLocaleString() ?? 0}</strong>
+              </span>
+              <span>
+                Trace Overhead:{" "}
+                <strong>
+                  {report.trace_overhead_pct !== null ? `${report.trace_overhead_pct.toFixed(2)}%` : "N/A"}
+                </strong>
+              </span>
+              <span>
+                Functional Failures:{" "}
+                <strong>{report.comparison.candidate.functional_failures}</strong>
+              </span>
+            </div>
+
+            <div className="kpi-grid">
+              <div className="kpi-card">
+                <div className="kpi-label">P95 Latency (Cand vs Base)</div>
+                <div className="kpi-val mono">{report.comparison.candidate.p95_us.toFixed(1)} us</div>
+                <div
+                  className={`kpi-sub mono ${
+                    report.comparison.p95_delta_pct > 15 ? "delta-bad" : "delta-good"
+                  }`}
+                >
+                  Base {report.comparison.baseline.p95_us.toFixed(1)} us (
+                  {report.comparison.p95_delta_us >= 0 ? "+" : ""}
+                  {report.comparison.p95_delta_us.toFixed(1)} us /{" "}
+                  {report.comparison.p95_delta_pct >= 0 ? "+" : ""}
+                  {report.comparison.p95_delta_pct.toFixed(1)}%)
+                </div>
+              </div>
+
+              <div className="kpi-card">
+                <div className="kpi-label">P99 Latency & 95% CI</div>
+                <div className="kpi-val mono">{report.comparison.candidate.p99_us.toFixed(1)} us</div>
+                <div className="kpi-sub mono">
+                  CI [{report.comparison.p99_ci_low_us.toFixed(0)},{" "}
+                  {report.comparison.p99_ci_high_us.toFixed(0)}] us | p=
+                  {report.comparison.p_value.toExponential(2)}
+                </div>
+              </div>
+
+              <div className="kpi-card">
+                <div className="kpi-label">Deadline Misses (&gt;{report.contract.deadline_us} us)</div>
+                <div
+                  className={`kpi-val mono ${
+                    report.comparison.candidate.deadline_misses > 0 ? "delta-bad" : "delta-good"
+                  }`}
+                >
+                  {report.comparison.candidate.deadline_misses} / {report.comparison.candidate.count}
+                </div>
+                <div className="kpi-sub mono">
+                  Baseline: {report.comparison.baseline.deadline_misses} | Max:{" "}
+                  {report.comparison.candidate.max_us.toFixed(1)} us
+                </div>
+              </div>
+
+              <div className="kpi-card">
+                <div className="kpi-label">Tail Jitter (P99 - P50)</div>
+                <div className="kpi-val mono">{report.comparison.candidate.jitter_us.toFixed(1)} us</div>
