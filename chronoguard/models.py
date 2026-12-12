@@ -120,3 +120,125 @@ class TraceEvidenceItem:
     timestamp_us: float
     cpu: int
     event_class: str
+    event_name: str
+    pid: Optional[int]
+    tid: Optional[int]
+    detail: str
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class TraceSummary:
+    trace_file: str
+    total_events: int
+    duration_us: float
+    cycles_per_sec: int
+    target_pid: Optional[int]
+    thread_names: Dict[str, str] = field(default_factory=dict)
+    # Per-state aggregated durations (microseconds) for the target process/main thread
+    ready_wait_total_us: float = 0.0
+    ready_wait_max_us: float = 0.0
+    ready_wait_count: int = 0
+    running_total_us: float = 0.0
+    ipc_send_reply_total_us: float = 0.0
+    ipc_send_reply_max_us: float = 0.0
+    ipc_send_reply_count: int = 0
+    mutex_block_total_us: float = 0.0
+    mutex_block_max_us: float = 0.0
+    mutex_block_count: int = 0
+    preemption_count: int = 0
+    priority_inversion_events: int = 0
+    usr_job_starts: int = 0
+    usr_job_ends: int = 0
+    integrity_ok: bool = True
+    integrity_warnings: List[str] = field(default_factory=list)
+    key_evidence: List[TraceEvidenceItem] = field(default_factory=list)
+
+    def to_dict(self) -> Dict[str, Any]:
+        d = asdict(self)
+        return d
+
+
+@dataclass
+class CausalFinding:
+    category: FailureCategory
+    severity: str  # "CRITICAL", "HIGH", "MEDIUM", "INFO"
+    confidence: float  # 0.0 to 1.0
+    summary: str
+    delta_description: str
+    evidence_metrics: Dict[str, Any] = field(default_factory=dict)
+    trace_evidence: List[TraceEvidenceItem] = field(default_factory=list)
+    recommendation: str = ""
+
+    def to_dict(self) -> Dict[str, Any]:
+        d = asdict(self)
+        d["category"] = self.category.value
+        return d
+
+
+@dataclass
+class RegressionComparison:
+    baseline: DistributionSummary
+    candidate: DistributionSummary
+    median_delta_us: float
+    median_delta_pct: float
+    p95_delta_us: float
+    p95_delta_pct: float
+    p99_delta_us: float
+    p99_delta_pct: float
+    jitter_delta_us: float
+    p95_ci_low_us: float
+    p95_ci_high_us: float
+    p99_ci_low_us: float
+    p99_ci_high_us: float
+    mann_whitney_u: float
+    p_value: float
+    statistically_significant: bool
+    # Sub-phase deltas from native ClockCycles() breakdown (when available)
+    mutex_wait_p95_delta_us: float = 0.0
+    ipc_p95_delta_us: float = 0.0
+    compute_p95_delta_us: float = 0.0
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class EnvironmentFingerprint:
+    target_host: str
+    target_uname: str
+    qnx_version: str
+    cycles_per_sec: int
+    cpu_count: int
+    is_virtualized: bool
+    timestamp_utc: str
+    baseline_binary_sha256: str = ""
+    candidate_binary_sha256: str = ""
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class GateVerdict:
+    status: GateStatus
+    exit_code: int
+    reasons: List[str]
+    contract: TimingContract
+    environment: EnvironmentFingerprint
+    comparison: RegressionComparison
+    baseline_trace: Optional[TraceSummary]
+    candidate_trace: Optional[TraceSummary]
+    trace_overhead_pct: Optional[float]
+    findings: List[CausalFinding]
+    run_id: str
+    critical_path_diff: Optional[Dict[str, Any]] = None
+    causal_graph_diff: Optional[Dict[str, Any]] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        d = asdict(self)
+        d["status"] = self.status.value
+        d["findings"] = [f.to_dict() for f in self.findings]
+        return d
