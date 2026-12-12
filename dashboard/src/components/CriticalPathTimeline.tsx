@@ -80,3 +80,86 @@ export function CriticalPathTimeline({ diff, deadlineUs }: Props) {
         >
           <span>
             <strong style={{ color: "var(--text)" }}>{label}</strong> — P95 Job #{job.job_id} (pid={job.pid},
+            tid={job.tid}, migrations={job.cpu_migrations}, PI={job.priority_inversions})
+          </span>
+          <span>
+            Total: <strong style={{ color: "var(--text)" }}>{job.duration_us.toFixed(1)} us</strong> | Accounting
+            error: {job.accounting_error_us.toFixed(2)} us
+          </span>
+        </div>
+        <div
+          style={{
+            overflowX: "auto",
+            background: "#06090f",
+            border: "1px solid var(--border)",
+            borderRadius: 6,
+            padding: "8px 6px",
+          }}
+        >
+          <div style={{ position: "relative", height: 34, width: `${zoom * 100}%`, minWidth: "100%" }}>
+            {/* Deadline vertical marker */}
+            <div
+              title={`Hard Deadline: ${deadlineUs} us`}
+              style={{
+                position: "absolute",
+                left: `${deadlinePct}%`,
+                top: -4,
+                bottom: -4,
+                width: 2,
+                background: "#ef4444",
+                zIndex: 4,
+                pointerEvents: "none",
+              }}
+            />
+            {job.segments.map((seg, idx) => {
+              const leftPct = (seg.start_us / maxSpanUs) * 100;
+              const widthPct = Math.max(0.35, (seg.duration_us / maxSpanUs) * 100);
+              const color = STATE_COLORS[seg.state]?.bg ?? "#475569";
+              const isSelected =
+                selectedSeg?.track === label &&
+                selectedSeg.seg.trace_start_us === seg.trace_start_us &&
+                selectedSeg.seg.state === seg.state;
+              const dimmed = highlightState !== null && highlightState !== seg.state;
+              return (
+                <button
+                  key={idx}
+                  onClick={() => setSelectedSeg({ track: label, seg })}
+                  title={`${seg.state} | ${seg.duration_us.toFixed(1)} us | CPU:${seg.cpu} | ${seg.qnx_event}`}
+                  style={{
+                    position: "absolute",
+                    left: `${leftPct}%`,
+                    width: `${widthPct}%`,
+                    top: 2,
+                    height: 30,
+                    background: color,
+                    opacity: dimmed ? 0.22 : 0.92,
+                    border: isSelected
+                      ? "2px solid #ffffff"
+                      : seg.priority_inversion
+                      ? "2px solid #fde047"
+                      : "1px solid rgba(0,0,0,0.45)",
+                    borderRadius: 3,
+                    cursor: "pointer",
+                    padding: 0,
+                    overflow: "hidden",
+                    color: "#04101b",
+                    fontSize: 10,
+                    fontWeight: 700,
+                    fontFamily: "var(--mono)",
+                  }}
+                >
+                  {widthPct > 6 ? `${seg.state} ${seg.duration_us.toFixed(0)}us` : ""}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="panel">
+      <div className="panel-header">
+        <div>
+          <div className="panel-title">
