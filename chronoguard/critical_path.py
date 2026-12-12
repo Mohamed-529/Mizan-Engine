@@ -146,3 +146,152 @@ def reconstruct_jobs_from_trace(
     # Track current state of main thread (target_pid, main_tid)
     cur_state = "ON_CPU"
     cur_event = "THRUNNING"
+    cur_cpu = 0
+    cur_prio = 30
+
+    # Track currently running thread on each CPU to identify blockers during MUTEX_WAIT / READY
+    cpu_running: Dict[int, Tuple[int, int, int]] = {}
+
+    # Active open job state
+    in_job = False
+    open_job_id = -1
+    job_start_cyc = 0
+    seg_start_cyc = 0
+    seg_state = "ON_CPU"
+    seg_event = "THRUNNING"
+    seg_cpu = 0
+    seg_prio = 30
+    seg_blocker = ""
+    seg_pi = False
+    open_segments: List[CriticalPathSegment] = []
+    last_on_cpu: Optional[int] = None
+    migrations = 0
+    pi_count = 0
+
+    complete_jobs: List[ReconstructedJob] = []
+    incomplete_jobs = 0
+
+    def close_current_segment(end_cyc: int) -> None:
+        nonlocal seg_start_cyc, seg_blocker, seg_pi
+        if end_cyc <= seg_start_cyc:
+            return
+        dur_us = cyc_to_us(end_cyc - seg_start_cyc)
+        rel_start = cyc_to_us(seg_start_cyc - job_start_cyc)
+        rel_end = cyc_to_us(end_cyc - job_start_cyc)
+        abs_start = cyc_to_us(seg_start_cyc - (first_t or seg_start_cyc))
+        abs_end = cyc_to_us(end_cyc - (first_t or seg_start_cyc))
+        open_segments.append(
+            CriticalPathSegment(
+                state=seg_state,
+                start_us=round(rel_start, 2),
+                end_us=round(rel_end, 2),
+                duration_us=round(dur_us, 2),
+                trace_start_us=round(abs_start, 2),
+                trace_end_us=round(abs_end, 2),
+                cpu=seg_cpu,
+                qnx_event=seg_event,
+                pid=target_pid,
+                tid=main_tid,
+                priority=seg_prio,
+                blocker_detail=seg_blocker,
+                priority_inversion=seg_pi,
+            )
+        )
+        seg_start_cyc = end_cyc
+        seg_blocker = ""
+        seg_pi = False
+
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            if "TRACE_CYCLES_PER_SEC" in line:
+                m_cps = _RE_HEADER_CPS.search(line)
+                if m_cps and int(m_cps.group(1)) > 0:
+                    cps = int(m_cps.group(1))
+                continue
+
+            m = _RE_EVENT.match(line)
+            if not m:
+                continue
+
+            t_cyc = _parse_int(m.group(1))
+            cpu = int(m.group(2))
+            ev_class = m.group(3).strip()
+            ev_name = m.group(4).strip()
+            rest = m.group(5).strip()
+
+            if first_t is None:
+                first_t = t_cyc
+
+            if ev_class == "USREVENT":
+                runner = cpu_running.get(cpu)
+                if runner is not None and runner[0] != target_pid:
+                    continue
+                m_d0 = _RE_D0.search(rest)
+                jid = _parse_int(m_d0.group(1)) if m_d0 else 0
+                if "EVENT:100" in ev_name or "EVENT:100" in rest:
+                    if in_job:
+                        incomplete_jobs += 1
+                    in_job = True
+                    open_job_id = jid
+                    job_start_cyc = t_cyc
+                    seg_start_cyc = t_cyc
+                    seg_state = "ON_CPU"
+                    seg_event = "USREVENT:100"
+                    seg_cpu = cpu
+                    seg_prio = cur_prio
+                    seg_blocker = ""
+                    seg_pi = False
+                    open_segments = []
+                    last_on_cpu = cpu
+                    migrations = 0
+                    pi_count = 0
+                elif ("EVENT:101" in ev_name or "EVENT:101" in rest) and in_job:
+                    if t_cyc >= job_start_cyc:
+                        close_current_segment(t_cyc)
+                        total_dur_us = round(cyc_to_us(t_cyc - job_start_cyc), 2)
+                        totals = {s: 0.0 for s in STATES}
+                        for seg in open_segments:
+                            totals[seg.state] = round(totals[seg.state] + seg.duration_us, 2)
+                        sum_seg = round(sum(totals.values()), 2)
+                        acc_err = round(abs(total_dur_us - sum_seg), 2)
+                        complete_jobs.append(
+                            ReconstructedJob(
+                                job_id=open_job_id,
+                                pid=target_pid,
+                                tid=main_tid,
+                                trace_start_us=round(cyc_to_us(job_start_cyc - first_t), 2),
+                                trace_end_us=round(cyc_to_us(t_cyc - first_t), 2),
+                                duration_us=total_dur_us,
+                                state_totals_us=totals,
+                                accounting_error_us=acc_err,
+                                cpu_migrations=migrations,
+                                priority_inversions=pi_count,
+                                segments=open_segments,
+                            )
+                        )
+                    else:
+                        incomplete_jobs += 1
+                    in_job = False
+                continue
+
+            if ev_class != "THREAD":
+                continue
+
+            m_pid = _RE_PID.search(rest)
+            m_tid = _RE_TID.search(rest)
+            if not m_pid or not m_tid:
+                continue
+            pid = int(m_pid.group(1))
+            tid = int(m_tid.group(1))
+            m_prio = _RE_PRIO.search(rest)
+            prio = int(m_prio.group(1)) if m_prio else -1
+
+            if ev_name == "THRUNNING":
+                cpu_running[cpu] = (pid, tid, prio)
+                # If our main thread is currently waiting in MUTEX_WAIT or READY, record who is running
+                if in_job and not (pid == target_pid and tid == main_tid) and prio > 0:
+                    if seg_state == "MUTEX_WAIT" and prio < seg_prio:
+                        if not seg_pi:
+                            pi_count += 1
+                        seg_pi = True
+                        seg_blocker = f"Priority inversion: pid={pid} tid={tid} (prio={prio}) ran on CPU:{cpu:02d} while main (prio={seg_prio}) waited on mutex"
