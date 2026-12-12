@@ -380,3 +380,194 @@ def build_causal_graph(
                         t_cyc,
                         cpu,
                         f"SYNC_MUTEX_LOCK(sync_p={psl.get('sync_p')}, owner_tid={owner_key[1]}) -> THMUTEX",
+                    )
+                    detect_live_wait_for_cycle()
+
+            elif ev_name == "THREADY":
+                check_simultaneous_deadlock(t_cyc)
+                if key in active_wait_for:
+                    if key in mutex_blocked:
+                        ent = mutex_blocked[key][0]
+                        if t_cyc >= ent and (cyc_to_us(t_cyc - ent) / 1000.0) >= 80.0:
+                            prolonged_contention_detected = True
+                    active_wait_for.pop(key, None)
+                cur = cpu_running.get(cpu)
+                if cur and cur[0] == pid and cur[1] == tid and pid == target_pid:
+                    pending_preempted[cpu] = (pid, tid, prio, t_cyc)
+                # Check if this THREADY immediately followed SYNC_MUTEX_UNLOCK -> direct mutex owner edge!
+                if key in mutex_blocked:
+                    enter_cyc, _mcpu, mprio = mutex_blocked.pop(key)
+                    wait_us = cyc_to_us(t_cyc - enter_cyc) if t_cyc >= enter_cyc else 0.0
+                    unlocker = last_mutex_unlocker.get(cpu)
+                    if unlocker and (t_cyc - unlocker[2]) < int(cps * 0.0005):
+                        u_pid, u_tid, _ = unlocker
+                        u_prio = thread_prio.get((u_pid, u_tid), -1)
+                        w_node = ensure_node(pid, tid, mprio)
+                        u_node = ensure_node(u_pid, u_tid, u_prio)
+                        add_edge(
+                            w_node,
+                            u_node,
+                            "MUTEX_WAITS_ON",
+                            "DIRECTLY_OBSERVED",
+                            wait_us,
+                            t_cyc,
+                            cpu,
+                            f"SYNC_MUTEX_UNLOCK by {u_node} (prio={u_prio}) unblocked {w_node} (prio={mprio}) after {wait_us:.1f} us",
+                        )
+
+            elif ev_name in ("THDEAD", "THDESTROY") and (key in mutex_blocked or key in active_wait_for):
+                check_simultaneous_deadlock(t_cyc)
+                detect_live_wait_for_cycle()
+                mutex_blocked.pop(key, None)
+                active_wait_for.pop(key, None)
+
+            elif ev_name == "THRUNNING":
+                if len(mutex_blocked) >= 2:
+                    check_simultaneous_deadlock(t_cyc)
+                if pid == target_pid:
+                    prev_cpu = last_cpu_of_thread.get(key)
+                    if prev_cpu is not None and prev_cpu != cpu:
+                        cpu_migrations += 1
+                    last_cpu_of_thread[key] = cpu
+
+                # Resolve pending preemption edge on this CPU
+                pp = pending_preempted.pop(cpu, None)
+                if pp and (pp[0], pp[1]) != key and prio > 0:
+                    p_node = ensure_node(pp[0], pp[1], pp[2])
+                    r_node = ensure_node(pid, tid, prio)
+                    add_edge(
+                        p_node,
+                        r_node,
+                        "PREEMPTED_BY",
+                        "DIRECTLY_OBSERVED",
+                        0.0,
+                        t_cyc,
+                        cpu,
+                        f"{p_node} (prio={pp[2]}) preempted on CPU:{cpu:02d} by {r_node} (prio={prio})",
+                    )
+
+                # If any target thread is currently in THMUTEX and a lower-prio thread of same PID runs,
+                # record an INFERRED priority-inversion mutex edge if not already directly observed
+                if prio > 0 and mutex_blocked:
+                    for b_key, (b_cyc, _bcpu, b_prio) in list(mutex_blocked.items()):
+                        if b_key != key and b_key[0] == target_pid and prio < b_prio:
+                            w_node = ensure_node(b_key[0], b_key[1], b_prio)
+                            r_node = ensure_node(pid, tid, prio)
+                            wait_so_far = cyc_to_us(t_cyc - b_cyc) if t_cyc >= b_cyc else 0.0
+                            add_edge(
+                                w_node,
+                                r_node,
+                                "MUTEX_WAITS_ON",
+                                "INFERRED",
+                                wait_so_far,
+                                t_cyc,
+                                cpu,
+                                f"Inferred lock contention: {w_node} (prio={b_prio}) in THMUTEX while lower-prio {r_node} (prio={prio}) ran on CPU:{cpu:02d}",
+                            )
+
+                cpu_running[cpu] = (pid, tid, prio, t_cyc)
+
+    edges = list(edge_map.values())
+
+    # 1. Reconstruct Transitive Blocking Chains starting from (target_pid, main_tid)
+    transitive_chains: List[TransitiveChain] = []
+    root_node = f"{target_pid}:{main_tid}"
+    adj: Dict[str, List[CausalEdge]] = {}
+    for e in edges:
+        adj.setdefault(e.src, []).append(e)
+
+    def _prio_of(nid: str) -> int:
+        return int(nodes.get(nid, {}).get("priority", -1))
+
+    # Look for IPC_WAITS_ON -> MUTEX_WAITS_ON (-> PREEMPTED_BY) chains
+    for e1 in adj.get(root_node, []):
+        if e1.edge_type != "IPC_WAITS_ON" or e1.max_wait_us < 300.0:
+            continue
+        for e2 in adj.get(e1.dst, []):
+            if e2.edge_type != "MUTEX_WAITS_ON" or e2.max_wait_us < 200.0:
+                continue
+            hops = [
+                f"{e1.src} (prio={_prio_of(e1.src)}) --[IPC_WAITS_ON {e1.max_wait_us:.0f}us ({e1.evidence_level})]--> {e1.dst} (prio={_prio_of(e1.dst)})",
+                f"{e2.src} (prio={_prio_of(e2.src)}) --[MUTEX_WAITS_ON {e2.max_wait_us:.0f}us ({e2.evidence_level})]--> {e2.dst} (prio={_prio_of(e2.dst)})",
+            ]
+            # Check if mutex owner was preempted by a medium-priority thread
+            med_preempt = [
+                e3
+                for e3 in adj.get(e2.dst, [])
+                if e3.edge_type == "PREEMPTED_BY"
+                and _prio_of(e2.dst) < _prio_of(e3.dst) < _prio_of(e1.src)
+            ]
+            if med_preempt:
+                e3 = med_preempt[0]
+                hops.append(
+                    f"{e3.src} (prio={_prio_of(e3.src)}) --[PREEMPTED_BY ({e3.evidence_level})]--> {e3.dst} (prio={_prio_of(e3.dst)})"
+                )
+
+            is_pi = (_prio_of(e2.dst) > 0) and (_prio_of(e2.dst) < _prio_of(e1.src))
+            lvl = "DIRECTLY_OBSERVED" if (e1.evidence_level == "DIRECTLY_OBSERVED" and e2.evidence_level == "DIRECTLY_OBSERVED") else "INFERRED"
+            transitive_chains.append(
+                TransitiveChain(
+                    chain_type="TRANSITIVE_PRIORITY_INVERSION" if is_pi else "MULTI_HOP_BLOCKING",
+                    evidence_level=lvl,
+                    hops=hops,
+                    summary=(
+                        f"Transitive {len(hops)}-hop blocking chain from {root_node} via IPC server {e1.dst} "
+                        f"to mutex owner {e2.dst} (prio={_prio_of(e2.dst)} < main prio={_prio_of(root_node)})."
+                    ),
+                    sample_timestamp_us=e2.sample_timestamp_us,
+                )
+            )
+
+    # 2. Deadlock Classification:
+    #   - CONFIRMED_DEADLOCK_CYCLE : exact DFS cycle in active SYNC_MUTEX_LOCK (sync_p + owner) graph
+    #   - SUSPECTED_DEADLOCK       : >=2 threads simultaneously stuck >=80ms without sync_p/owner metadata
+    #   - PROLONGED_CONTENTION     : acyclic prolonged mutex blocking >=80ms (not a deadlock)
+    #   - NONE
+    if last_t is not None:
+        check_simultaneous_deadlock(last_t)
+        detect_live_wait_for_cycle()
+
+    deadlock_detected = False
+    deadlock_classification = "NONE"
+    deadlock_threads: List[str] = []
+    deadlock_detail = ""
+
+    if confirmed_cycle_edges:
+        deadlock_detected = True
+        deadlock_classification = "CONFIRMED_DEADLOCK_CYCLE"
+        deadlock_threads = confirmed_cycle_nodes
+        edge_strs = [
+            f"{e['waiter']} --(mutex {e['sync_p']} @ t={e['timestamp_us']}us CPU:{e['cpu']:02d})--> {e['owner']}"
+            for e in confirmed_cycle_edges
+        ]
+        deadlock_detail = f"CONFIRMED circular wait-for deadlock cycle ({len(confirmed_cycle_edges)} edges): " + " ; ".join(edge_strs)
+    elif len(observed_deadlock_threads) >= 2:
+        deadlock_detected = True
+        deadlock_classification = "SUSPECTED_DEADLOCK"
+        deadlock_threads = observed_deadlock_threads
+        deadlock_detail = (
+            f"SUSPECTED deadlock (simultaneous THMUTEX cluster for {observed_deadlock_overlap_ms:.1f} ms, "
+            f"no SYNC_MUTEX_LOCK owner cycle observed): {', '.join(observed_deadlock_threads)}"
+        )
+    elif prolonged_contention_detected:
+        deadlock_classification = "PROLONGED_CONTENTION"
+        deadlock_detail = "Prolonged acyclic mutex contention (>= 80 ms) observed; no circular wait-for deadlock."
+
+    return CausalGraphSummary(
+        target_pid=target_pid,
+        nodes=nodes,
+        edges=edges,
+        transitive_chains=transitive_chains,
+        deadlock_detected=deadlock_detected,
+        deadlock_classification=deadlock_classification,
+        deadlock_threads=deadlock_threads,
+        deadlock_cycle_edges=confirmed_cycle_edges,
+        deadlock_detail=deadlock_detail,
+        interrupt_events=interrupt_events,
+        interrupt_total_us=round(cyc_to_us(interrupt_cycles), 2),
+        interrupt_ist_events=interrupt_ist_events,
+        interrupt_ist_total_us=round(cyc_to_us(interrupt_ist_cycles), 2),
+        memory_ker_calls=memory_ker_calls,
+        memory_ipc_wait_us=round(memory_ipc_wait_us, 2),
+        cpu_migrations=cpu_migrations,
+    )
