@@ -57,3 +57,63 @@ React Engineering Dashboard (Vite + React + TypeScript + Recharts)
 ### 1. Prerequisites
 - **QNX SDP 8.0** installed (`source /opt/qnx/qnx800/qnxsdp-env.sh`)
 - A reachable **QNX 8.0 target** running the instrumented kernel (`procnto-smp-instr`) with `sshd` and `tracelogger` (e.g., QEMU x86_64 via `mkqnximage --type=qemu --arch=x86_64 --proc=procnto-smp-instr`)
+- **Python 3.10+** (standard library only for the entire backend/CLI!)
+- **Node.js 18+** (only for building the optional React dashboard)
+
+### 2. Cross-Compile the QNX 8.0 Target Binaries
+```bash
+source /opt/qnx/qnx800/qnxsdp-env.sh
+make -C target
+```
+
+### 3. Verify Live QNX 8.0 Target Connectivity
+```bash
+python3 -m chronoguard --host 127.0.0.1 --port 2222 health
+```
+
+### 4. Run a Release Quality Gate Check (CLI / CI)
+```bash
+# Built-in reference scenario
+python3 -m chronoguard check \
+  --contract chronoguard.example.json \
+  --baseline-mode baseline \
+  --candidate-mode mutex_contention
+
+# Or against YOUR OWN QNX 8.0 binaries:
+python3 -m chronoguard check \
+  --contract chronoguard.example.json \
+  --baseline-binary ./path/to/baseline_qnx_bin \
+  --candidate-binary ./path/to/candidate_qnx_bin \
+  --inject-interferer
+```
+
+### 5. Run the Full 5-Scenario Live QNX 8.0 Suite
+```bash
+python3 -m chronoguard suite --contract chronoguard.example.json
+```
+
+### 6. Launch the Engineering Dashboard
+```bash
+cd dashboard && npm install && npm run build && cd ..
+python3 -m chronoguard serve --listen-port 8080
+# Open http://127.0.0.1:8080
+```
+
+### 7. Run Automated Unit Tests
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+---
+
+## Documentation & Verification Evidence
+
+- [Technical Validation & 10/10 Feasibility Gate Record](docs/TECHNICAL_VALIDATION.md)
+- [CI/CD GitHub Actions Workflow](.github/workflows/chronoguard-ci.yml)
+- [Example Timing Contract](chronoguard.example.json)
+
+---
+
+## License
+
+MIT License — see [LICENSE](LICENSE).
