@@ -28,3 +28,33 @@
 3. **Prepare Bootable microSD Image (Instrumented Kernel):**
    - Flash the unpacked QNX 8.0 RPi4 image (`qnx-rpi4.img`) to the microSD card (verify `procnto-smp-instr` is selected in the IFS buildfile so `/system/bin/tracelogger -w` is active).
 4. **Boot & Verify SSH Connectivity:**
+   ```bash
+   # On RPi4 console:
+   ifconfig genet0
+   sshd
+   # From host:
+   ssh-copy-id -i ~/.ssh/id_qnx.pub root@<RPI4_IP>
+   ssh -i ~/.ssh/id_qnx root@<RPI4_IP> "uname -a && pidin info && which tracelogger"
+   ```
+5. **Cross-Compile ChronoGuard Target Suite for ARM64 (`aarch64le`):**
+   ```bash
+   source /opt/qnx/qnx800/qnxsdp-env.sh
+   make -C target ARCH=gcc_ntoaarch64le
+   ```
+6. **Execute Physical Hardware Benchmark & Release Gate:**
+   ```bash
+   chronoguard --host <RPI4_IP> --port 22 --user root --ssh-key ~/.ssh/id_qnx health
+   chronoguard --host <RPI4_IP> --port 22 check \
+     --contract chronoguard.example.json \
+     --baseline-binary target/build/gcc_ntoaarch64le/cg_workload \
+     --candidate-binary target/build/gcc_ntoaarch64le/cg_workload \
+     --baseline-args "--mode baseline --iterations 100 --warmup 15" \
+     --candidate-args "--mode transitive_pi --iterations 100 --warmup 15"
+   ```
+
+---
+
+## 4. Honest Status Boundary
+
+- **ARM64 Compilation:** **VERIFIED** (`target/build/gcc_ntoaarch64le/cg_workload`, `cg_interferer`).
+- **Physical Hardware Execution:** **EXTERNAL HARDWARE BLOCKER** (no physical QNX 8.0 board currently attached; zero physical hardware WCET guarantees claimed from QEMU/KVM runs).
