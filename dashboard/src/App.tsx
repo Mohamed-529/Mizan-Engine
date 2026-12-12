@@ -291,3 +291,76 @@ export default function App() {
               onChange={(e) => setInjectInterferer(e.target.checked)}
               style={{ width: "auto" }}
             />
+            Inject Controlled CPU Interferer
+          </label>
+          <button className="btn" disabled={runningLive || !health?.connected} onClick={executeLiveRun}>
+            {runningLive ? <RefreshCw size={14} /> : <Play size={14} />}
+            {runningLive ? "Running on QNX 8.0..." : "Execute Live A/B Gate"}
+          </button>
+          {runError && <div style={{ fontSize: 11, color: "#f87171" }}>{runError}</div>}
+        </div>
+
+        <div className="section-label">Forensic Runs ({runs.length})</div>
+        <div className="run-list">
+          {runs.map((r) => (
+            <button
+              key={r.run_id}
+              className={`run-item ${selectedId === r.run_id ? "active" : ""}`}
+              onClick={() => setSelectedId(r.run_id)}
+            >
+              <div className="run-item-top">
+                <span className="run-name mono">{r.run_id}</span>
+                <span className={`badge ${r.status}`}>{r.status}</span>
+              </div>
+              <div className="run-meta mono">
+                <span>P95: {r.p95_cand_us.toFixed(0)} us</span>
+                <span className={r.p95_delta_pct > 15 ? "delta-bad" : ""}>
+                  {r.p95_delta_pct >= 0 ? "+" : ""}
+                  {r.p95_delta_pct.toFixed(1)}%
+                </span>
+              </div>
+            </button>
+          ))}
+        </div>
+      </aside>
+
+      <main className="main">
+        {!report ? (
+          <div className="panel">
+            {loading ? "Loading QNX 8.0 forensic bundle..." : "Select or execute a live QNX 8.0 run."}
+          </div>
+        ) : (
+          <>
+            <div className={`verdict-banner ${report.status}`}>
+              <div>
+                <div className="verdict-title">
+                  {report.status === "PASS" && <CheckCircle2 color="#22c55e" size={22} />}
+                  {report.status === "FAIL" && <ShieldAlert color="#ef4444" size={22} />}
+                  {report.status === "INCONCLUSIVE" && <AlertTriangle color="#f59e0b" size={22} />}
+                  <span>Release Gate: {report.status}</span>
+                  <span className={`badge ${report.status}`}>EXIT {report.exit_code}</span>
+                </div>
+                <ul className="verdict-reasons">
+                  {report.reasons.map((r, i) => (
+                    <li key={i}>{r}</li>
+                  ))}
+                </ul>
+              </div>
+              <div className="actions-row">
+                <a
+                  className="btn btn-ghost"
+                  href={`/api/runs/${encodeURIComponent(report.run_id)}/artifact/report.md`}
+                >
+                  <Download size={13} /> Markdown
+                </a>
+                <a
+                  className="btn btn-ghost"
+                  href={`/api/runs/${encodeURIComponent(report.run_id)}/artifact/junit.xml`}
+                >
+                  <Download size={13} /> JUnit XML
+                </a>
+                <a
+                  className="btn btn-ghost"
+                  href={`/api/runs/${encodeURIComponent(report.run_id)}/artifact/report.json`}
+                >
+                  <Download size={13} /> JSON Bundle
