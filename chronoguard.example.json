@@ -1,0 +1,19 @@
+{
+  "name": "qnx-control-loop-100hz",
+  "deadline_us": 2500.0,
+  "max_p95_us": 2000.0,
+  "max_p99_us": 2400.0,
+  "max_jitter_us": 800.0,
+  "max_deadline_miss_rate": 0.0,
+  "max_p95_regression_pct": 15.0,
+  "max_p99_regression_pct": 20.0,
+  "min_effect_us": 50.0,
+  "alpha": 0.05,
+  "max_baseline_cv": 0.35,
+  "max_trace_overhead_pct": 25.0,
+  "min_samples_per_run": 30,
+  "runs": 2,
+  "warmup": 10,
+  "iterations": 45,
+  "period_us": 10000
+}
