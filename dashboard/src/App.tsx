@@ -144,3 +144,76 @@ export default function App() {
       });
     }
     return out;
+  }, [detail]);
+
+  const phaseData = useMemo(() => {
+    if (!detail) return [];
+    const avg = (arr: number[]) =>
+      arr.length ? Number((arr.reduce((a, b) => a + b, 0) / arr.length).toFixed(1)) : 0;
+    const base = detail.samples.baseline || [];
+    const cand = detail.samples.candidate || [];
+    return [
+      {
+        phase: "Mutex Wait",
+        baseline: avg(base.map((s) => s.mutex_wait_us)),
+        candidate: avg(cand.map((s) => s.mutex_wait_us)),
+      },
+      {
+        phase: "IPC MsgSend/Reply",
+        baseline: avg(base.map((s) => s.ipc_us)),
+        candidate: avg(cand.map((s) => s.ipc_us)),
+      },
+      {
+        phase: "On-CPU Compute",
+        baseline: avg(base.map((s) => s.compute_us)),
+        candidate: avg(cand.map((s) => s.compute_us)),
+      },
+    ];
+  }, [detail]);
+
+  const report = detail?.report;
+
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <div className="brand">
+          <ShieldCheck size={24} color="#38bdf8" />
+          <div>
+            <div className="brand-title">ChronoGuard</div>
+            <div className="brand-sub">QNX 8.0 Real-Time Regression Engine</div>
+          </div>
+        </div>
+
+        <div className="health-pill">
+          <span className={`dot ${health?.connected ? "ok" : "err"}`} />
+          <div style={{ overflow: "hidden" }}>
+            <div className="mono" style={{ fontWeight: 600 }}>
+              {health?.connected ? "QNX 8.0 Target Online" : "QNX Target Offline"}
+            </div>
+            <div className="mono" style={{ fontSize: 10, color: "var(--muted)" }}>
+              {health?.host || "127.0.0.1:2222"}
+            </div>
+          </div>
+        </div>
+
+        <div className="runner-card">
+          <div className="section-label" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <Terminal size={12} /> Live QNX 8.0 Experiment
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 4 }}>
+            <button
+              type="button"
+              className={`btn ${execType === "reference" ? "" : "btn-ghost"}`}
+              style={{ padding: "5px 6px", fontSize: 11 }}
+              onClick={() => setExecType("reference")}
+            >
+              Reference
+            </button>
+            <button
+              type="button"
+              className={`btn ${execType === "custom_binary" ? "" : "btn-ghost"}`}
+              style={{ padding: "5px 6px", fontSize: 11 }}
+              onClick={() => setExecType("custom_binary")}
+            >
+              Custom Binary
+            </button>
