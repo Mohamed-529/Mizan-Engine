@@ -510,3 +510,77 @@ export default function App() {
               </div>
             </div>
 
+            <CriticalPathTimeline
+              diff={report.critical_path_diff}
+              deadlineUs={report.contract.deadline_us}
+            />
+
+            <div className="panel">
+              <div className="panel-header">
+                <div className="panel-title">
+                  Deterministic Causal Attribution & QNX 8.0 Kernel Trace Evidence
+                </div>
+                <span className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>
+                  Zero-LLM Rule Engine | tracelogger -w + traceprinter
+                </span>
+              </div>
+
+              {report.findings.length === 0 ? (
+                <div style={{ color: "#4ade80", fontSize: 13 }}>
+                  No real-time timing regressions or contract violations detected across all 6 failure categories.
+                </div>
+              ) : (
+                report.findings.map((f, idx) => (
+                  <div className="finding-card" key={idx}>
+                    <div className="finding-head">
+                      <span className="finding-cat">
+                        [{f.category}] — {f.severity}
+                      </span>
+                      <span className="mono" style={{ fontSize: 12, color: "var(--muted)" }}>
+                        Confidence: {(f.confidence * 100).toFixed(0)}%
+                      </span>
+                    </div>
+                    <div style={{ fontSize: 13, marginBottom: 4 }}>{f.summary}</div>
+                    <div className="mono" style={{ fontSize: 12, color: "var(--muted)", marginBottom: 6 }}>
+                      {f.delta_description}
+                    </div>
+                    <div style={{ fontSize: 12, color: "#93c5fd" }}>
+                      <strong>Action:</strong> {f.recommendation}
+                    </div>
+
+                    {f.trace_evidence.length > 0 && (
+                      <table className="evidence-table mono">
+                        <thead>
+                          <tr>
+                            <th>t (us)</th>
+                            <th>CPU</th>
+                            <th>Event</th>
+                            <th>PID:TID</th>
+                            <th>Kernel Trace Evidence</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {f.trace_evidence.map((ev, eIdx) => (
+                            <tr key={eIdx}>
+                              <td>{ev.timestamp_us.toFixed(1)}</td>
+                              <td>CPU:{String(ev.cpu).padStart(2, "0")}</td>
+                              <td>{ev.event_name}</td>
+                              <td>
+                                {ev.pid ?? "-"}:{ev.tid ?? "-"}
+                              </td>
+                              <td>{ev.detail}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          </>
+        )}
+      </main>
+    </div>
+  );
+}
