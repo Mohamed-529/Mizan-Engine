@@ -110,3 +110,115 @@ def parse_traceprinter_file(
         cpu: int,
         cls: str,
         ev: str,
+        pid: Optional[int],
+        tid: Optional[int],
+        detail: str,
+    ) -> None:
+        if len(evidence) < max_evidence_items:
+            t_rel_us = cycles_to_us(t_cyc - (first_t or t_cyc))
+            evidence.append(
+                TraceEvidenceItem(
+                    timestamp_us=round(t_rel_us, 2),
+                    cpu=cpu,
+                    event_class=cls,
+                    event_name=ev,
+                    pid=pid,
+                    tid=tid,
+                    detail=detail,
+                )
+            )
+
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            if "TRACE_CYCLES_PER_SEC" in line:
+                m_cps = _RE_HEADER_CPS.search(line)
+                if m_cps:
+                    val = int(m_cps.group(1))
+                    if val > 0:
+                        cps = val
+                continue
+
+            if "DROP" in line and "::" in line:
+                m_drop = _RE_HEADER_DROPS.search(line)
+                if m_drop:
+                    dropped_buffers += int(m_drop.group(1))
+                continue
+
+            m = _RE_EVENT.match(line)
+            if not m:
+                continue
+
+            total_events += 1
+            t_cyc = _parse_time_val(m.group(1))
+            cpu = int(m.group(2))
+            ev_class = m.group(3).strip()
+            ev_name = m.group(4).strip()
+            rest = m.group(5).strip()
+
+            if first_t is None:
+                first_t = t_cyc
+            if last_t is not None and t_cyc < last_t:
+                # 32-bit cycle counter wrap or slight cross-CPU skew; keep monotonic bound
+                pass
+            else:
+                last_t = t_cyc
+
+            m_pid = _RE_PID.search(rest)
+            m_tid = _RE_TID.search(rest)
+            m_prio = _RE_PRIO.search(rest)
+            pid = int(m_pid.group(1)) if m_pid else None
+            tid = int(m_tid.group(1)) if m_tid else None
+            prio = int(m_prio.group(1)) if m_prio else -1
+
+            # Capture process / thread naming events
+            if ev_class == "PROCESS" and "PROCCREATE_NAME" in ev_name and pid is not None:
+                m_nm = _RE_NAME.search(rest)
+                if m_nm:
+                    pname = m_nm.group(1) or m_nm.group(2) or ""
+                    proc_names[pid] = pname
+                    if resolved_pid is None and target_process_name and target_process_name in pname:
+                        resolved_pid = pid
+                continue
+
+            if ev_class == "PROCESS" and "PROCTHREAD_NAME" in ev_name and pid is not None and tid is not None:
+                m_nm = _RE_NAME.search(rest)
+                if m_nm:
+                    tname = m_nm.group(1) or m_nm.group(2) or ""
+                    thread_names[f"{pid}:{tid}"] = tname
+                continue
+
+            if ev_class == "USREVENT":
+                if "EVENT:100" in ev_name or "EVENT:100" in rest:
+                    usr_starts += 1
+                elif "EVENT:101" in ev_name or "EVENT:101" in rest:
+                    usr_ends += 1
+                continue
+
+            if ev_class != "THREAD" or pid is None or tid is None:
+                continue
+
+            # If we are filtering to a specific target_pid, check match
+            is_target = (resolved_pid is None) or (pid == resolved_pid)
+            key = (pid, tid)
+
+            prev = state_entry.get(key)
+            if prev is not None and is_target:
+                prev_state, prev_t, prev_prio = prev
+                if t_cyc >= prev_t:
+                    dt = t_cyc - prev_t
+                    dt_us = cycles_to_us(dt)
+
+                    if prev_state == "THREADY" and ev_name == "THRUNNING":
+                        ready_wait_total_cycles += dt
+                        ready_wait_count += 1
+                        if dt > ready_wait_max_cycles:
+                            ready_wait_max_cycles = dt
+                        if dt_us >= 250.0:
+                            record_evidence(
+                                t_cyc,
+                                cpu,
+                                ev_class,
+                                "THREADY->THRUNNING",
+                                pid,
+                                tid,
+                                f"Scheduling ready-queue wait {dt_us:.1f} us (prio={prio})",
