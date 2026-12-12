@@ -228,3 +228,233 @@ int main(int argc, char **argv) {
 
     if (iterations < 1) iterations = 1;
     if (iterations > 100000) iterations = 100000;
+    if (warmup < 0) warmup = 0;
+    if (warmup > 5000) warmup = 5000;
+    if (period_us < 100) period_us = 100;
+    if (period_us > 10000000ULL) period_us = 10000000ULL;
+    if (deadline_us < 10) deadline_us = 10;
+    if (deadline_us > 10000000ULL) deadline_us = 10000000ULL;
+
+    g_mode = parse_mode(mode_str);
+    g_cps = SYSPAGE_ENTRY(qtime)->cycles_per_sec;
+    pthread_setname_np(pthread_self(), "cg_ctrl_main");
+
+    struct sched_param self_param;
+    memset(&self_param, 0, sizeof(self_param));
+    self_param.sched_priority = 30;
+    sched_setscheduler(0, SCHED_FIFO, &self_param);
+
+    pthread_mutexattr_t mattr;
+    pthread_mutexattr_init(&mattr);
+    if (g_mode == MODE_MUTEX_CONTENTION || g_mode == MODE_TRANSITIVE_PI) {
+        pthread_mutexattr_setprotocol(&mattr, PTHREAD_PRIO_NONE);
+    } else {
+        pthread_mutexattr_setprotocol(&mattr, PTHREAD_PRIO_INHERIT);
+    }
+    pthread_mutex_init(&g_shared_mutex, &mattr);
+    pthread_mutexattr_destroy(&mattr);
+
+    g_chid = ChannelCreate(0);
+    if (g_chid == -1) {
+        perror("ChannelCreate");
+        return 1;
+    }
+    int coid = ConnectAttach(0, 0, g_chid, _NTO_SIDE_CHANNEL, 0);
+    if (coid == -1) {
+        perror("ConnectAttach");
+        return 1;
+    }
+
+    pthread_t ipc_tid, log_tid;
+    pthread_t hog_tids[4];
+    int hog_count = 0;
+
+    if (start_thread_with_prio(&ipc_tid, ipc_server_thread, 31) != 0) {
+        perror("start_thread_with_prio(ipc_server_thread)");
+        return 1;
+    }
+    if (start_thread_with_prio(&log_tid, mutex_holder_thread, 15) != 0) {
+        perror("start_thread_with_prio(mutex_holder_thread)");
+        return 1;
+    }
+
+    if (g_mode == MODE_MUTEX_CONTENTION || g_mode == MODE_TRANSITIVE_PI) {
+        if (start_thread_with_prio(&hog_tids[hog_count], cpu_contender_thread, 22) == 0) {
+            hog_count++;
+        } else {
+            perror("start_thread_with_prio(cpu_contender_thread)");
+            return 1;
+        }
+    } else if (g_mode == MODE_CPU_CONTENTION || g_mode == MODE_COMBINED_FAULT) {
+        long ncpus = sysconf(_SC_NPROCESSORS_ONLN);
+        if (ncpus < 1) ncpus = 1;
+        if (ncpus > 4) ncpus = 4;
+        for (int c = 0; c < (int)ncpus; c++) {
+            if (start_thread_with_prio(&hog_tids[hog_count], cpu_contender_thread, 35) == 0) {
+                hog_count++;
+            } else {
+                perror("start_thread_with_prio(cpu_contender_thread)");
+                return 1;
+            }
+        }
+    }
+
+    printf("{\"type\":\"meta\",\"pid\":%d,\"mode\":\"%s\",\"cycles_per_sec\":%" PRIu64
+           ",\"iterations\":%d,\"warmup\":%d,\"period_us\":%" PRIu64
+           ",\"deadline_us\":%" PRIu64 ",\"trace_markers\":%d}\n",
+           (int)getpid(), mode_str, g_cps, iterations, warmup, period_us, deadline_us, g_trace_markers);
+    fflush(stdout);
+
+    /* Special controlled deadlock scenario: spawn AB/BA threads, record trace for 150ms, exit cleanly */
+    if (g_mode == MODE_DEADLOCK_AB_BA) {
+        pthread_t dl_a, dl_b;
+        emit_trace_marker(100, 0, (uint32_t)g_mode);
+        uint64_t t0 = ClockCycles();
+        start_thread_with_prio(&dl_a, deadlock_thread_a, 28);
+        start_thread_with_prio(&dl_b, deadlock_thread_b, 28);
+        struct timespec wd = { .tv_sec = 0, .tv_nsec = 150000000L }; /* 150 ms watchdog */
+        nanosleep(&wd, NULL);
+        uint64_t t1 = ClockCycles();
+        uint64_t total_ns = cycles_to_ns(t1 - t0);
+        emit_trace_marker(101, 0, (uint32_t)(total_ns / 1000ULL));
+        for (int i = 0; i < iterations; i++) {
+            printf("{\"type\":\"sample\",\"job_id\":%d,\"total_us\":%.2f,"
+                   "\"mutex_wait_us\":%.2f,\"ipc_us\":0.00,\"compute_us\":0.00,"
+                   "\"release_jitter_us\":0.00,\"deadline_us\":%" PRIu64
+                   ",\"deadline_missed\":1,\"functional_ok\":1}\n",
+                   i, (double)total_ns / 1000.0, (double)total_ns / 1000.0, deadline_us);
+        }
+        fflush(stdout);
+        _exit(0); /* Clean process exit tears down deadlocked threads immediately */
+    }
+
+    int total = warmup + iterations;
+    struct timespec next_release;
+    clock_gettime(CLOCK_MONOTONIC, &next_release);
+    uint64_t wall_start = ClockCycles();
+
+    for (int iter = 0; iter < total; iter++) {
+        uint64_t step_ns = period_us * 1000ULL;
+        next_release.tv_sec += (time_t)(step_ns / 1000000000ULL);
+        next_release.tv_nsec += (long)(step_ns % 1000000000ULL);
+        if (next_release.tv_nsec >= 1000000000L) {
+            next_release.tv_nsec -= 1000000000L;
+            next_release.tv_sec += 1;
+        }
+        clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next_release, NULL);
+
+        struct timespec actual_wake;
+        clock_gettime(CLOCK_MONOTONIC, &actual_wake);
+        int64_t wake_diff_ns = (int64_t)(actual_wake.tv_sec - next_release.tv_sec) * 1000000000LL +
+                               (int64_t)(actual_wake.tv_nsec - next_release.tv_nsec);
+        if (wake_diff_ns < 0) wake_diff_ns = 0;
+
+        int is_warmup = (iter < warmup);
+        uint32_t job_id = (uint32_t)(iter - warmup);
+        if (iter == warmup) {
+            wall_start = ClockCycles();
+        }
+
+        if (!is_warmup) {
+            emit_trace_marker(100, job_id, (uint32_t)g_mode);
+        }
+
+        uint64_t t0 = ClockCycles();
+
+        /* Phase 1: Acquire shared mutex (skipped in transitive_pi so IPC server hits it instead) */
+        uint64_t t_after_lock = t0;
+        if (g_mode != MODE_TRANSITIVE_PI) {
+            pthread_mutex_lock(&g_shared_mutex);
+            t_after_lock = ClockCycles();
+            busy_spin_us(50);
+            pthread_mutex_unlock(&g_shared_mutex);
+        }
+
+        /* Phase 2: Synchronous QNX IPC MsgSend to sensor server */
+        ipc_req_t req = { .seq = (uint32_t)iter, .sensor_val = (uint32_t)(iter + 10) };
+        ipc_rep_t rep = { 0, 0 };
+        uint64_t t_ipc_start = ClockCycles();
+        int rc = MsgSend(coid, &req, sizeof(req), &rep, sizeof(rep));
+        uint64_t t_ipc_end = ClockCycles();
+
+        /* Phase 3: Control computation / memory pressure / tail spike / soak drift */
+        uint64_t t_comp_start = ClockCycles();
+        if (g_mode == MODE_EXEC_SLOWDOWN) {
+            busy_spin_us(2600);
+        } else if (g_mode == MODE_TAIL_SPIKE) {
+            /* Rare 5% outlier spike: 19/20 jobs are baseline fast, 1/20 spikes to 3400 us */
+            if (!is_warmup && (job_id % 20 == 17)) {
+                busy_spin_us(3400);
+            } else {
+                busy_spin_us(300);
+            }
+        } else if (g_mode == MODE_MEMORY_PRESSURE) {
+            /* Genuine QNX virtual memory churn: mmap 2 MB anonymous region + page-fault every 4KB page */
+            size_t sz = 2 * 1024 * 1024;
+            volatile uint8_t *buf = (volatile uint8_t *)mmap(
+                NULL, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+            if (buf != MAP_FAILED) {
+                for (size_t off = 0; off < sz; off += 4096) {
+                    buf[off] = (uint8_t)(off ^ iter);
+                }
+                munmap((void *)buf, sz);
+            }
+            busy_spin_us(300);
+        } else if (g_mode == MODE_SOAK_DRIFT) {
+            /* Gradual monotonic degradation (+32 us per job) */
+            uint64_t extra = is_warmup ? 0ULL : ((uint64_t)job_id * 32ULL);
+            busy_spin_us(300 + extra);
+        } else {
+            busy_spin_us(300);
+        }
+        uint64_t t_end = ClockCycles();
+
+        if (!is_warmup) {
+            emit_trace_marker(101, job_id, (uint32_t)(cycles_to_ns(t_end - t0) / 1000ULL));
+        }
+
+        int functional_ok = (rc == EOK && rep.seq == req.seq &&
+                             rep.processed_val == (req.sensor_val * 2u + 7u));
+
+        if (!is_warmup) {
+            uint64_t total_ns = cycles_to_ns(t_end - t0);
+            uint64_t mutex_ns = cycles_to_ns(t_after_lock - t0);
+            uint64_t ipc_ns = cycles_to_ns(t_ipc_end - t_ipc_start);
+            uint64_t comp_ns = cycles_to_ns(t_end - t_comp_start);
+            int missed = (total_ns > deadline_us * 1000ULL) ? 1 : 0;
+
+            printf("{\"type\":\"sample\",\"job_id\":%u,\"total_us\":%.2f,"
+                   "\"mutex_wait_us\":%.2f,\"ipc_us\":%.2f,\"compute_us\":%.2f,"
+                   "\"release_jitter_us\":%.2f,"
+                   "\"deadline_us\":%" PRIu64 ",\"deadline_missed\":%d,\"functional_ok\":%d}\n",
+                   job_id,
+                   (double)total_ns / 1000.0,
+                   (double)mutex_ns / 1000.0,
+                   (double)ipc_ns / 1000.0,
+                   (double)comp_ns / 1000.0,
+                   (double)wake_diff_ns / 1000.0,
+                   deadline_us,
+                   missed,
+                   functional_ok);
+        }
+    }
+
+    uint64_t wall_ns = cycles_to_ns(ClockCycles() - wall_start);
+    double wall_s = (double)wall_ns / 1e9;
+    printf("{\"type\":\"summary\",\"completed_jobs\":%d,\"wall_duration_s\":%.4f,\"throughput_jps\":%.2f}\n",
+           iterations, wall_s, wall_s > 1e-6 ? ((double)iterations / wall_s) : 0.0);
+    fflush(stdout);
+
+    g_running = 0;
+    MsgSendPulse(coid, 30, 1, 0);
+    pthread_join(ipc_tid, NULL);
+    pthread_join(log_tid, NULL);
+    for (int c = 0; c < hog_count; c++) {
+        pthread_join(hog_tids[c], NULL);
+    }
+
+    ConnectDetach(coid);
+    ChannelDestroy(g_chid);
+    pthread_mutex_destroy(&g_shared_mutex);
+    return 0;
+}
