@@ -40,3 +40,45 @@ ls -la /dev/kvm
    ```
 
 ### Step 3: Build & Boot Instrumented QNX 8.0 QEMU Target
+```bash
+source /opt/qnx/qnx800/qnxsdp-env.sh
+ssh-keygen -t ed25519 -N '' -f ~/.ssh/id_qnx
+mkdir -p ~/qnx-vm && cd ~/qnx-vm
+mkqnximage --noprompt --type=qemu --arch=x86_64 --proc=procnto-smp-instr \
+  --cpu=2 --ram=1G --graphics=no --ssh-ident=~/.ssh/id_qnx.pub --build
+
+qemu-system-x86_64 -enable-kvm -cpu host -smp 2 -m 1G \
+  -hda ~/qnx-vm/output/disk-qemu \
+  -netdev user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22 \
+  -device virtio-net-pci,netdev=net0 \
+  -nographic -serial file:~/qnx-vm/serial.log -monitor none &
+```
+
+### Step 4: Install & Run ChronoGuard
+```bash
+source /opt/qnx/qnx800/qnxsdp-env.sh
+make -C target
+make -C examples/external_app
+python3 -m pip install --no-build-isolation --no-deps -e .
+chronoguard health
+chronoguard suite --contract chronoguard.example.json
+```
+
+### Step 5: Build & Launch Dashboard
+```bash
+cd dashboard && npm install && npm run build && cd ..
+chronoguard serve --bind 0.0.0.0 --listen-port 8080
+```
+
+---
+
+## 3. Troubleshooting Real-World QNX 8.0 Issues
+
+| Symptom | Root Cause | Fix |
+|---|---|---|
+| `qnxsoftwarecenter_clt` returns `Unknown argument: -myqnx` in PowerShell | PowerShell 5.1 splits unquoted `-myqnx.user` at the dot | Run via a Linux bash script inside WSL2 |
+| `qnxsoftwarecenter_clt` returns `Authentication failed` when password read via PowerShell→WSL | Windows stdin appends `\r` to `read -s` | Strip CR: `QNX_PASS="${QNX_PASS%$'\r'}"` |
+| `Error: Cannot find anything in local repository` | Metadata cache not mirrored yet | Run `-mirrorBaseline qnx800` before `-installBaseline com.qnx.qnx800` |
+| `tracelogger` fails or captures 0 events | Standard non-instrumented kernel (`procnto-smp`) booted | Rebuild image with `--proc=procnto-smp-instr` |
+| QEMU guest has no network / SSH refuses connection | Wrong virtual NIC model | QNX 8.0 `start_net.sh` uses `vtnet_pci`; pass `-device virtio-net-pci,netdev=net0` |
+| Gate returns `INCONCLUSIVE` (exit code `2`) | High host/VM background load (`CV > 0.35`) or dropped trace buffers | Close heavy host apps, ensure `/dev/kvm` is active, increase `--runs` |
