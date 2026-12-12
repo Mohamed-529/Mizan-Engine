@@ -163,3 +163,85 @@ export function CriticalPathTimeline({ diff, deadlineUs }: Props) {
       <div className="panel-header">
         <div>
           <div className="panel-title">
+            <Layers size={14} style={{ verticalAlign: "middle", marginRight: 6 }} />
+            Interactive Baseline vs. Candidate Critical-Path Timeline (Zero Double-Counting)
+          </div>
+          <div className="mono" style={{ fontSize: 11, color: "var(--muted)", marginTop: 2 }}>
+            {diff.reason} | Partition invariant:{" "}
+            {diff.double_count_check_passed ? (
+              <span style={{ color: "#4ade80" }}>
+                <CheckCircle2 size={11} style={{ verticalAlign: "middle" }} /> VERIFIED
+              </span>
+            ) : (
+              <span style={{ color: "#f87171" }}>CHECK WARNING</span>
+            )}
+          </div>
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <button
+            className="btn btn-ghost"
+            style={{ padding: "4px 8px" }}
+            onClick={() => setZoom((z) => Math.max(1, Number((z - 0.5).toFixed(1))))}
+          >
+            <ZoomOut size={13} />
+          </button>
+          <span className="mono" style={{ fontSize: 11, minWidth: 38, textAlign: "center" }}>
+            {zoom.toFixed(1)}x
+          </span>
+          <button
+            className="btn btn-ghost"
+            style={{ padding: "4px 8px" }}
+            onClick={() => setZoom((z) => Math.min(5, Number((z + 0.5).toFixed(1))))}
+          >
+            <ZoomIn size={13} />
+          </button>
+        </div>
+      </div>
+
+      {/* State Legend (clickable filter) */}
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
+        {Object.entries(STATE_COLORS).map(([state, meta]) => {
+          const active = highlightState === state;
+          return (
+            <button
+              key={state}
+              onClick={() => setHighlightState(active ? null : state)}
+              className="mono"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
+                background: active ? "rgba(56,189,248,0.16)" : "var(--surface-2)",
+                border: active ? "1px solid var(--accent)" : "1px solid var(--border)",
+                color: "var(--text)",
+                borderRadius: 4,
+                padding: "3px 8px",
+                fontSize: 11,
+                cursor: "pointer",
+              }}
+            >
+              <span style={{ width: 9, height: 9, borderRadius: 2, background: meta.bg }} />
+              {meta.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {renderTrack("Baseline", diff.baseline_representative_job)}
+      {renderTrack("Candidate", diff.candidate_representative_job)}
+
+      {/* Selected Segment Forensic Inspector */}
+      {selectedSeg && (
+        <div
+          className="mono"
+          style={{
+            background: "#0a111d",
+            border: "1px solid var(--accent)",
+            borderRadius: 6,
+            padding: 12,
+            marginBottom: 14,
+            fontSize: 12,
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
