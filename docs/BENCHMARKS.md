@@ -21,3 +21,27 @@ Each scenario ran **2 clean runs × 45 measured jobs (+10 warmup)** per build (*
 - **Observed True-Positive Detection Rate (known injected regressions):** `5 / 5` (`100%`)
 - **Observed False-Negative Rate:** `0 / 5` (`0%`)
 
+---
+
+## 2. Identical-Build Repeatability & False-Positive Evaluation (10 Trials, 1,800 Real Samples)
+
+Ten consecutive identical-build (`baseline` vs. `baseline`) experiments were executed on live QNX 8.0 (`2 runs × 45 jobs = 90` baseline + `90` candidate samples per trial; **1,800 total samples**):
+
+| Trial | Verdict | Baseline P95 (us) | Candidate P95 (us) | P95 Delta (%) | Mann-Whitney $p$-value | Baseline CV | Measured Trace Overhead (%) | Zero Double-Count |
+|---:|---|---:|---:|---:|---:|---:|---:|---|
+| 1 | `PASS` | 690.5 | 747.9 | +8.30% | `0.0775` | 0.0902 | 0.00% | `True` |
+| 2 | `PASS` | 756.7 | 719.8 | -4.87% | `0.1153` | 0.1451 | 0.00% | `True` |
+| 3 | `PASS` | 764.6 | 726.1 | -5.03% | `0.9760` | 0.1353 | 2.99% | `True` |
+| 4 | `INCONCLUSIVE` | 600.5 | 695.2 | +15.77% | `0.5300` | 0.0556 | 3.39% | `True` |
+| 5 | `PASS` | 655.9 | 703.5 | +7.25% | `0.7869` | 0.0895 | 0.00% | `True` |
+| 6 | `PASS` | 562.8 | 609.5 | +8.30% | `0.0041` | 0.0389 | 0.13% | `True` |
+| 7 | `PASS` | 611.8 | 611.7 | -0.01% | `0.9909` | 0.0592 | 7.03% | `True` |
+| 8 | `PASS` | 799.6 | 749.5 | -6.27% | `0.0469` | 0.1167 | 0.00% | `True` |
+| 9 | `PASS` | 650.6 | 630.9 | -3.03% | `0.4415` | 0.0830 | 0.00% | `True` |
+| 10 | `PASS` | 588.9 | 602.7 | +2.34% | `0.0029` | 0.0567 | 0.54% | `True` |
+
+### Key Benchmark Findings
+1. **False-Positive (`FAIL`) Rate:** **`0 / 10` (`0.0%`, Wilson 95% CI `[0.0%, 27.75%]`)**. While `0/10` is a strong initial result, the wide upper bound (`27.75%`) reflects the finite sample size ($N=10$ trials); bounding the true false-positive rate strictly below `5%` at 95% confidence requires a larger campaign ($N \ge 75$ trials).
+2. **Value of the 3-State Gate (Trial 4):** On Trial 4, QEMU host jitter caused an observed `+15.77%` P95 shift (exceeding the `15%` contract threshold), **but** the Mann-Whitney U test showed `p = 0.5300 >= 0.05` (not statistically significant). A naive threshold checker would have falsely failed the CI build; ChronoGuard correctly returned **`INCONCLUSIVE` (exit code `2`)**.
+3. **Diagnostic Trace Overhead (`tracelogger -w`):** `0.00% – 7.03%` (mean `1.41%`, well within the `25.0%` guard threshold).
+4. **Critical-Path Partition Integrity:** `10 / 10` (`100%`) trials satisfied the zero double-counting invariant (`accounting_error_us <= 0.1 us`).
