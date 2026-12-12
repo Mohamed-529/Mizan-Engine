@@ -373,3 +373,191 @@ def diagnose_regression(
         findings.append(
             CausalFinding(
                 category=FailureCategory.MEMORY_PRESSURE,
+                severity="HIGH",
+                confidence=0.91,
+                summary=(
+                    f"Memory-pressure timing degradation detected: +{mem_calls_delta} QNX memory/mmap kernel calls "
+                    f"accompanied by +{comp_phase_delta:.1f} us execution growth."
+                ),
+                delta_description=(
+                    f"Memory kernel calls: {baseline_graph.get('memory_ker_calls', 0)} -> "
+                    f"{candidate_graph.get('memory_ker_calls', 0)}; compute P95 delta +{comp_phase_delta:.1f} us."
+                ),
+                evidence_metrics={
+                    "memory_ker_calls_delta": mem_calls_delta,
+                    "compute_p95_delta_us": comp_phase_delta,
+                },
+                trace_evidence=[],
+                recommendation="Pre-allocate and mlock() real-time buffers during startup instead of mmap/free in the hot loop.",
+            )
+        )
+
+    # 6f. Interrupt Interference (actual QNX THRUNNING->THINTR IST execution time & device IST burst)
+    if baseline_graph and candidate_graph:
+        intr_delta_us = float(candidate_graph.get("interrupt_total_us", 0.0)) - float(
+            baseline_graph.get("interrupt_total_us", 0.0)
+        )
+        ist_ev_delta = int(candidate_graph.get("interrupt_ist_events", 0)) - int(
+            baseline_graph.get("interrupt_ist_events", 0)
+        )
+        ist_us_delta = float(candidate_graph.get("interrupt_ist_total_us", 0.0)) - float(
+            baseline_graph.get("interrupt_ist_total_us", 0.0)
+        )
+        if (intr_delta_us >= 1500.0 or (ist_ev_delta >= 100 and ist_us_delta >= 500.0)):
+            attributed = True
+            findings.append(
+                CausalFinding(
+                    category=FailureCategory.INTERRUPT_INTERFERENCE,
+                    severity="HIGH" if intr_delta_us >= 3000.0 else "MEDIUM",
+                    confidence=0.89,
+                    summary=(
+                        f"QNX kernel interrupt / device IST interference detected: "
+                        f"total IST execution +{intr_delta_us:.1f} us, device IST activations +{ist_ev_delta} "
+                        f"(+{ist_us_delta:.1f} us)."
+                    ),
+                    delta_description=(
+                        f"All IST time: {baseline_graph.get('interrupt_total_us', 0.0):.1f} -> "
+                        f"{candidate_graph.get('interrupt_total_us', 0.0):.1f} us; "
+                        f"Device IST events: {baseline_graph.get('interrupt_ist_events', 0)} -> "
+                        f"{candidate_graph.get('interrupt_ist_events', 0)}."
+                    ),
+                    evidence_metrics={
+                        "interrupt_delta_us": round(intr_delta_us, 2),
+                        "device_ist_events_delta": ist_ev_delta,
+                        "device_ist_delta_us": round(ist_us_delta, 2),
+                    },
+                    trace_evidence=[],
+                    recommendation="Isolate critical real-time cores from interrupt-handling CPUs and audit device IST budgets.",
+                )
+            )
+
+        # 6g. Multicore Migration Spike
+        mig_delta = int(candidate_graph.get("cpu_migrations", 0)) - int(baseline_graph.get("cpu_migrations", 0))
+        if mig_delta >= 25 and comparison.p95_delta_us >= contract.min_effect_us:
+            attributed = True
+            findings.append(
+                CausalFinding(
+                    category=FailureCategory.MULTICORE_MIGRATION,
+                    severity="MEDIUM",
+                    confidence=0.82,
+                    summary=f"Multicore CPU migrations increased by +{mig_delta} across SMP cores during candidate run.",
+                    delta_description=(
+                        f"CPU migrations: {baseline_graph.get('cpu_migrations', 0)} -> "
+                        f"{candidate_graph.get('cpu_migrations', 0)}."
+                    ),
+                    evidence_metrics={"cpu_migrations_delta": mig_delta},
+                    trace_evidence=[],
+                    recommendation="Pin real-time worker threads to dedicated cores using ThreadCtl(_NTO_TCTL_RUNMASK).",
+                )
+            )
+
+    # 6h. Throughput & Jitter Regressions
+    if (
+        comparison.baseline.throughput_jps > 1e-3
+        and comparison.candidate.throughput_jps < comparison.baseline.throughput_jps * 0.70
+        and regression_detected
+    ):
+        drop_pct = (1.0 - comparison.candidate.throughput_jps / comparison.baseline.throughput_jps) * 100.0
+        findings.append(
+            CausalFinding(
+                category=FailureCategory.THROUGHPUT_REGRESSION,
+                severity="HIGH",
+                confidence=0.90,
+                summary=(
+                    f"Effective execution throughput dropped by -{drop_pct:.1f}% "
+                    f"({comparison.baseline.throughput_jps:.1f} -> {comparison.candidate.throughput_jps:.1f} jobs/s)."
+                ),
+                delta_description=f"Throughput delta: -{drop_pct:.1f}%.",
+                evidence_metrics={
+                    "baseline_jps": comparison.baseline.throughput_jps,
+                    "candidate_jps": comparison.candidate.throughput_jps,
+                },
+                trace_evidence=[],
+                recommendation="Resolve primary latency bottleneck above to restore real-time throughput budget.",
+            )
+        )
+
+    if comparison.candidate.jitter_us > contract.max_jitter_us and comparison.jitter_delta_us > 150.0:
+        findings.append(
+            CausalFinding(
+                category=FailureCategory.JITTER_REGRESSION,
+                severity="HIGH",
+                confidence=0.92,
+                summary=(
+                    f"Tail jitter regressed by +{comparison.jitter_delta_us:.1f} us "
+                    f"({comparison.baseline.jitter_us:.1f} -> {comparison.candidate.jitter_us:.1f} us, "
+                    f"release jitter P95={comparison.candidate.release_jitter_p95_us:.1f} us)."
+                ),
+                delta_description=f"P99-P50 jitter exceeded contract max {contract.max_jitter_us:.1f} us.",
+                evidence_metrics={
+                    "jitter_delta_us": comparison.jitter_delta_us,
+                    "release_jitter_p95_us": comparison.candidate.release_jitter_p95_us,
+                },
+                trace_evidence=[],
+                recommendation="Eliminate non-deterministic blocking or scheduling preemption causing timing variance.",
+            )
+        )
+
+    # 6i. Pure On-CPU Execution Slowdown (when not explained by memory pressure / soak / preemption)
+    if comp_phase_delta >= max(contract.min_effect_us, 0.35 * total_p95_delta) and mem_calls_delta < 20:
+        preempt_spike = (
+            has_valid_traces
+            and (candidate_trace.preemption_count - baseline_trace.preemption_count) >= 15
+            and (candidate_trace.ready_wait_total_us - baseline_trace.ready_wait_total_us) >= 1500.0
+        )
+        if not preempt_spike:
+            attributed = True
+            share_pct = min(100.0, max(0.0, (comp_phase_delta / total_p95_delta) * 100.0))
+            findings.append(
+                CausalFinding(
+                    category=FailureCategory.EXECUTION_SLOWDOWN,
+                    severity="HIGH",
+                    confidence=0.92 if has_valid_traces else 0.82,
+                    summary=(
+                        f"On-CPU execution slowdown detected: compute-phase P95 increased by "
+                        f"+{comp_phase_delta:.1f} us (~{share_pct:.0f}% of P95 regression) without matching lock/IPC growth."
+                    ),
+                    delta_description=(
+                        f"Compute phase P95 delta: +{comp_phase_delta:.1f} us; "
+                        f"mutex delta: {mutex_phase_delta:+.1f} us; IPC delta: {ipc_phase_delta:+.1f} us."
+                    ),
+                    evidence_metrics={
+                        "compute_p95_delta_us": comp_phase_delta,
+                        "mutex_wait_p95_delta_us": mutex_phase_delta,
+                        "ipc_p95_delta_us": ipc_phase_delta,
+                    },
+                    trace_evidence=_select_evidence(candidate_trace, ("THRUNNING",)),
+                    recommendation=(
+                        "Inspect algorithmic complexity, compiler optimization flags (-O2), or newly added work in the control loop."
+                    ),
+                )
+            )
+
+    # 7. Honest INCONCLUSIVE fallback if regression exists but no supported category had sufficient evidence
+    if regression_detected and not attributed:
+        findings.append(
+            CausalFinding(
+                category=FailureCategory.INCONCLUSIVE,
+                severity="MEDIUM",
+                confidence=0.0,
+                summary=(
+                    "Timing regression was measured, but supporting kernel trace evidence was "
+                    "insufficient to attribute a deterministic root cause."
+                ),
+                delta_description=(
+                    f"P95 delta: {comparison.p95_delta_us:+.1f} us ({comparison.p95_delta_pct:+.1f}%), "
+                    f"trace integrity: baseline={baseline_trace.integrity_ok if baseline_trace else False}, "
+                    f"candidate={candidate_trace.integrity_ok if candidate_trace else False}."
+                ),
+                evidence_metrics={
+                    "has_valid_traces": has_valid_traces,
+                },
+                trace_evidence=[],
+                recommendation=(
+                    "Re-run with tracelogger -w enabled on an instrumented kernel (procnto-smp-instr) "
+                    "and verify zero dropped trace buffers."
+                ),
+            )
+        )
+
+    return findings
