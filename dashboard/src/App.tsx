@@ -437,3 +437,76 @@ export default function App() {
               <div className="kpi-card">
                 <div className="kpi-label">Tail Jitter (P99 - P50)</div>
                 <div className="kpi-val mono">{report.comparison.candidate.jitter_us.toFixed(1)} us</div>
+                <div className="kpi-sub mono">
+                  Base: {report.comparison.baseline.jitter_us.toFixed(1)} us | Base CV:{" "}
+                  {report.comparison.baseline.cv.toFixed(3)}
+                </div>
+              </div>
+            </div>
+
+            <div className="charts-grid">
+              <div className="panel">
+                <div className="panel-header">
+                  <div className="panel-title">
+                    <Activity size={14} style={{ verticalAlign: "middle", marginRight: 6 }} />
+                    Per-Job Execution Latency — Native QNX ClockCycles()
+                  </div>
+                  <span className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>
+                    Deadline: {report.contract.deadline_us} us
+                  </span>
+                </div>
+                <ResponsiveContainer width="100%" height={270}>
+                  <LineChart data={timelineData}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#1f2b3e" />
+                    <XAxis dataKey="job" stroke="#8a9bb5" fontSize={11} />
+                    <YAxis stroke="#8a9bb5" fontSize={11} unit=" us" />
+                    <Tooltip
+                      contentStyle={{ background: "#0f1520", border: "1px solid #1f2b3e", fontSize: 12 }}
+                    />
+                    <Legend />
+                    <ReferenceLine
+                      y={report.contract.deadline_us}
+                      stroke="#ef4444"
+                      strokeDasharray="5 5"
+                      label={{ value: "Deadline", fill: "#ef4444", fontSize: 11 }}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey="baseline"
+                      name="Baseline"
+                      stroke="#38bdf8"
+                      dot={false}
+                      strokeWidth={2}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey="candidate"
+                      name="Candidate"
+                      stroke="#f97316"
+                      dot={false}
+                      strokeWidth={2}
+                    />
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+
+              <div className="panel">
+                <div className="panel-header">
+                  <div className="panel-title">Execution Phase Breakdown (Mean us)</div>
+                </div>
+                <ResponsiveContainer width="100%" height={270}>
+                  <BarChart data={phaseData}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#1f2b3e" />
+                    <XAxis dataKey="phase" stroke="#8a9bb5" fontSize={11} />
+                    <YAxis stroke="#8a9bb5" fontSize={11} unit=" us" />
+                    <Tooltip
+                      contentStyle={{ background: "#0f1520", border: "1px solid #1f2b3e", fontSize: 12 }}
+                    />
+                    <Legend />
+                    <Bar dataKey="baseline" name="Baseline" fill="#38bdf8" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="candidate" name="Candidate" fill="#f97316" radius={[4, 4, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+
