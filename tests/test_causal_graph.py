@@ -98,3 +98,104 @@ class TestCausalGraphAndExpandedDetection(unittest.TestCase):
                 "                    sync_p:0x0000002591637010",
                 "                     owner:806748165",
                 "t:1010 CPU:01 THREAD :THMUTEX pid:901 tid:4 priority:28 policy:1",
+                "t:125000 CPU:01 THREAD :THREADY pid:901 tid:4 priority:28 policy:1",
+            ]
+        )
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "prolonged.txt"
+            p.write_text(trace, encoding="utf-8")
+            graph = build_causal_graph(p, target_pid=901, main_tid=1)
+            self.assertFalse(graph.deadlock_detected)
+            self.assertEqual(graph.deadlock_classification, "PROLONGED_CONTENTION")
+
+    def test_suspected_deadlock_without_sync_owner_metadata(self) -> None:
+        trace = "\n".join(
+            [
+                "TRACE_CYCLES_PER_SEC:: 1000000",
+                "t:1000 CPU:00 THREAD :THMUTEX pid:901 tid:5 priority:28 policy:1",
+                "t:1100 CPU:01 THREAD :THMUTEX pid:901 tid:6 priority:28 policy:1",
+                "t:150000 CPU:00 THREAD :THRUNNING pid:1 tid:1 priority:0 policy:1",
+            ]
+        )
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "dl.txt"
+            p.write_text(trace, encoding="utf-8")
+            graph = build_causal_graph(p, target_pid=901, main_tid=1)
+            self.assertTrue(graph.deadlock_detected)
+            self.assertEqual(graph.deadlock_classification, "SUSPECTED_DEADLOCK")
+            self.assertEqual(len(graph.deadlock_threads), 2)
+
+    def test_interrupt_interference_positive_and_negative(self) -> None:
+        base = [SampleRecord(i, total_us=500.0, deadline_us=2500.0) for i in range(45)]
+        cand = [SampleRecord(i, total_us=700.0, deadline_us=2500.0) for i in range(45)]
+        pos = evaluate_release_gate(
+            "t-intr-pos",
+            TimingContract(),
+            _env(),
+            compare_distributions(base, cand),
+            baseline_graph={"interrupt_total_us": 500.0, "interrupt_ist_events": 7, "interrupt_ist_total_us": 100.0},
+            candidate_graph={"interrupt_total_us": 2600.0, "interrupt_ist_events": 258, "interrupt_ist_total_us": 1800.0},
+        )
+        self.assertIn(FailureCategory.INTERRUPT_INTERFERENCE, {f.category for f in pos.findings})
+        neg = evaluate_release_gate(
+            "t-intr-neg",
+            TimingContract(),
+            _env(),
+            compare_distributions(base, base),
+            baseline_graph={"interrupt_total_us": 500.0, "interrupt_ist_events": 7, "interrupt_ist_total_us": 100.0},
+            candidate_graph={"interrupt_total_us": 520.0, "interrupt_ist_events": 8, "interrupt_ist_total_us": 110.0},
+        )
+        self.assertNotIn(FailureCategory.INTERRUPT_INTERFERENCE, {f.category for f in neg.findings})
+
+    def test_tail_spike_outlier_detection(self) -> None:
+        base = [SampleRecord(i, total_us=510.0 + (i % 4) * 2.0, deadline_us=2500.0) for i in range(60)]
+        cand = [
+            SampleRecord(
+                i,
+                total_us=3400.0 if i in (17, 37, 57) else (515.0 + (i % 4) * 2.0),
+                deadline_us=2500.0,
+                deadline_missed=(i in (17, 37, 57)),
+            )
+            for i in range(60)
+        ]
+        verdict = evaluate_release_gate("t-tail", TimingContract(), _env(), compare_distributions(base, cand))
+        self.assertEqual(verdict.status, GateStatus.FAIL)
+        cats = {f.category for f in verdict.findings}
+        self.assertIn(FailureCategory.TAIL_SPIKE_OUTLIER, cats)
+        self.assertIn(FailureCategory.DEADLINE_VIOLATION, cats)
+
+    def test_soak_degradation_trend_detection(self) -> None:
+        base = [SampleRecord(i, total_us=500.0 + (i % 3) * 2.0, compute_us=300.0, deadline_us=2500.0) for i in range(60)]
+        cand = [
+            SampleRecord(
+                i,
+                total_us=500.0 + i * 35.0,
+                compute_us=300.0 + i * 35.0,
+                deadline_us=2500.0,
+                deadline_missed=(500.0 + i * 35.0) > 2500.0,
+            )
+            for i in range(60)
+        ]
+        verdict = evaluate_release_gate("t-soak", TimingContract(), _env(), compare_distributions(base, cand))
+        self.assertEqual(verdict.status, GateStatus.FAIL)
+        cats = {f.category for f in verdict.findings}
+        self.assertIn(FailureCategory.SOAK_DEGRADATION, cats)
+
+    def test_memory_pressure_detection(self) -> None:
+        base = [SampleRecord(i, total_us=500.0, compute_us=300.0, deadline_us=2500.0) for i in range(45)]
+        cand = [SampleRecord(i, total_us=2200.0, compute_us=2000.0, deadline_us=2500.0) for i in range(45)]
+        verdict = evaluate_release_gate(
+            "t-mem",
+            TimingContract(),
+            _env(),
+            compare_distributions(base, cand),
+            baseline_graph={"memory_ker_calls": 2},
+            candidate_graph={"memory_ker_calls": 92},
+        )
+        self.assertEqual(verdict.status, GateStatus.FAIL)
+        cats = {f.category for f in verdict.findings}
+        self.assertIn(FailureCategory.MEMORY_PRESSURE, cats)
+
+
+if __name__ == "__main__":
+    unittest.main()
