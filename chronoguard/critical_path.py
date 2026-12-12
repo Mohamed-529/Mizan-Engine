@@ -295,3 +295,152 @@ def reconstruct_jobs_from_trace(
                             pi_count += 1
                         seg_pi = True
                         seg_blocker = f"Priority inversion: pid={pid} tid={tid} (prio={prio}) ran on CPU:{cpu:02d} while main (prio={seg_prio}) waited on mutex"
+                    elif seg_state == "READY" and not seg_blocker and cpu == seg_cpu:
+                        seg_blocker = f"Preempted on CPU:{cpu:02d} by pid={pid} tid={tid} (prio={prio})"
+
+            if pid == target_pid and tid == main_tid:
+                mapped = _map_qnx_state(ev_name)
+                if mapped is None:
+                    continue
+                if prio > 0:
+                    cur_prio = prio
+                cur_state = mapped
+                cur_event = ev_name
+                cur_cpu = cpu
+
+                if in_job and t_cyc >= seg_start_cyc:
+                    if mapped != seg_state or (mapped == "ON_CPU" and cpu != seg_cpu):
+                        close_current_segment(t_cyc)
+                        if mapped == "ON_CPU":
+                            if last_on_cpu is not None and cpu != last_on_cpu:
+                                migrations += 1
+                            last_on_cpu = cpu
+                        seg_state = mapped
+                        seg_event = ev_name
+                        seg_cpu = cpu
+                        seg_prio = cur_prio
+
+    if in_job:
+        incomplete_jobs += 1
+
+    return complete_jobs, incomplete_jobs
+
+
+def _pick_representative_job(jobs: List[ReconstructedJob], quantile: float = 0.95) -> Optional[ReconstructedJob]:
+    if not jobs:
+        return None
+    ordered = sorted(jobs, key=lambda j: j.duration_us)
+    idx = min(len(ordered) - 1, max(0, int(round(quantile * (len(ordered) - 1)))))
+    return ordered[idx]
+
+
+def compute_critical_path_diff(
+    baseline_trace_txt: Optional[str | Path],
+    candidate_trace_txt: Optional[str | Path],
+    baseline_pid: Optional[int],
+    candidate_pid: Optional[int],
+    fallback_cps: int = 1_000_000_000,
+) -> CriticalPathDiff:
+    """Compare Baseline vs Candidate reconstructed critical paths with strict zero double-counting."""
+    if not baseline_trace_txt or not candidate_trace_txt:
+        return CriticalPathDiff(
+            status="INCONCLUSIVE",
+            reason="Missing baseline or candidate decoded traceprinter file for critical-path diff.",
+            baseline_jobs_reconstructed=0,
+            candidate_jobs_reconstructed=0,
+            baseline_incomplete_jobs=0,
+            candidate_incomplete_jobs=0,
+            baseline_representative_job=None,
+            candidate_representative_job=None,
+            total_delta_us=0.0,
+        )
+
+    b_jobs, b_inc = reconstruct_jobs_from_trace(baseline_trace_txt, baseline_pid, fallback_cps=fallback_cps)
+    c_jobs, c_inc = reconstruct_jobs_from_trace(candidate_trace_txt, candidate_pid, fallback_cps=fallback_cps)
+
+    if not b_jobs or not c_jobs:
+        return CriticalPathDiff(
+            status="INCONCLUSIVE",
+            reason=(
+                f"Insufficient USREVENT:100/101 job boundary markers for per-job critical-path reconstruction "
+                f"(baseline_jobs={len(b_jobs)}, candidate_jobs={len(c_jobs)}). "
+                "Ensure application emits ChronoGuard TraceEvent markers or inspect kernel summary."
+            ),
+            baseline_jobs_reconstructed=len(b_jobs),
+            candidate_jobs_reconstructed=len(c_jobs),
+            baseline_incomplete_jobs=b_inc,
+            candidate_incomplete_jobs=c_inc,
+            baseline_representative_job=_pick_representative_job(b_jobs),
+            candidate_representative_job=_pick_representative_job(c_jobs),
+            total_delta_us=0.0,
+        )
+
+    b_rep = _pick_representative_job(b_jobs, 0.95)
+    c_rep = _pick_representative_job(c_jobs, 0.95)
+    assert b_rep is not None and c_rep is not None
+
+    total_delta = round(c_rep.duration_us - b_rep.duration_us, 2)
+    attributions: List[StateDeltaAttribution] = []
+
+    for state in STATES:
+        b_us = b_rep.state_totals_us.get(state, 0.0)
+        c_us = c_rep.state_totals_us.get(state, 0.0)
+        d_us = round(c_us - b_us, 2)
+        if abs(total_delta) > 1.0:
+            pct = round((d_us / total_delta) * 100.0, 1)
+        else:
+            pct = 0.0
+
+        # Attach top 3 longest candidate segments for this state as clickable evidence
+        top_segs = sorted(
+            [s for s in c_rep.segments if s.state == state],
+            key=lambda s: s.duration_us,
+            reverse=True,
+        )[:3]
+        attributions.append(
+            StateDeltaAttribution(
+                state=state,
+                baseline_us=round(b_us, 2),
+                candidate_us=round(c_us, 2),
+                delta_us=d_us,
+                contribution_pct=pct,
+                top_evidence=[
+                    {
+                        "trace_start_us": s.trace_start_us,
+                        "trace_end_us": s.trace_end_us,
+                        "duration_us": s.duration_us,
+                        "cpu": s.cpu,
+                        "qnx_event": s.qnx_event,
+                        "blocker_detail": s.blocker_detail,
+                        "priority_inversion": s.priority_inversion,
+                    }
+                    for s in top_segs
+                ],
+            )
+        )
+
+    # Sort attributions by largest positive delta first
+    attributions.sort(key=lambda a: a.delta_us, reverse=True)
+    primary = attributions[0].state if (attributions and attributions[0].delta_us > 20.0) else None
+
+    # Verify zero double-counting invariant on both representative jobs
+    double_count_ok = (b_rep.accounting_error_us <= 1.0) and (c_rep.accounting_error_us <= 1.0)
+
+    return CriticalPathDiff(
+        status="RECONSTRUCTED",
+        reason=(
+            f"Reconstructed {len(b_jobs)} baseline and {len(c_jobs)} candidate jobs "
+            f"(P95 critical path {b_rep.duration_us:.1f} us -> {c_rep.duration_us:.1f} us, "
+            f"delta {total_delta:+.1f} us)."
+        ),
+        baseline_jobs_reconstructed=len(b_jobs),
+        candidate_jobs_reconstructed=len(c_jobs),
+        baseline_incomplete_jobs=b_inc,
+        candidate_incomplete_jobs=c_inc,
+        baseline_representative_job=b_rep,
+        candidate_representative_job=c_rep,
+        total_delta_us=total_delta,
+        state_attributions=attributions,
+        primary_bottleneck_state=primary,
+        double_count_check_passed=double_count_ok,
+    )
