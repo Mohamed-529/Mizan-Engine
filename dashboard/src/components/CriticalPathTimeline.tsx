@@ -245,3 +245,86 @@ export function CriticalPathTimeline({ diff, deadlineUs }: Props) {
           }}
         >
           <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+            <strong>
+              Selected Kernel Segment [{selectedSeg.track}] — {selectedSeg.seg.state} (
+              {selectedSeg.seg.duration_us.toFixed(2)} us)
+            </strong>
+            <button
+              className="btn btn-ghost"
+              style={{ padding: "2px 6px", fontSize: 10 }}
+              onClick={() => setSelectedSeg(null)}
+            >
+              Close
+            </button>
+          </div>
+          <div style={{ color: "var(--muted)" }}>
+            Job Window: {selectedSeg.seg.start_us.toFixed(1)} .. {selectedSeg.seg.end_us.toFixed(1)} us | Trace
+            Timestamp: t={selectedSeg.seg.trace_start_us.toFixed(1)} .. {selectedSeg.seg.trace_end_us.toFixed(1)}{" "}
+            us | CPU:{String(selectedSeg.seg.cpu).padStart(2, "0")} | QNX Event:{" "}
+            <strong>{selectedSeg.seg.qnx_event}</strong> | PID:TID={selectedSeg.seg.pid}:{selectedSeg.seg.tid}{" "}
+            (prio={selectedSeg.seg.priority})
+          </div>
+          {selectedSeg.seg.blocker_detail && (
+            <div style={{ color: "#fde047", marginTop: 4 }}>
+              Blocker / Contention Evidence: {selectedSeg.seg.blocker_detail}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Causal State Attribution Table */}
+      <table className="evidence-table mono">
+        <thead>
+          <tr>
+            <th>Kernel State</th>
+            <th>Baseline P95 Job</th>
+            <th>Candidate P95 Job</th>
+            <th>Delta (us)</th>
+            <th>Share of Regression</th>
+            <th>Primary Trace Evidence</th>
+          </tr>
+        </thead>
+        <tbody>
+          {diff.state_attributions
+            .filter((a) => a.baseline_us > 0 || a.candidate_us > 0)
+            .map((a) => {
+              const ev = a.top_evidence[0];
+              return (
+                <tr
+                  key={a.state}
+                  onClick={() => setHighlightState(highlightState === a.state ? null : a.state)}
+                  style={{ cursor: "pointer" }}
+                >
+                  <td>
+                    <span
+                      style={{
+                        display: "inline-block",
+                        width: 8,
+                        height: 8,
+                        borderRadius: 2,
+                        background: STATE_COLORS[a.state]?.bg ?? "#64748b",
+                        marginRight: 6,
+                      }}
+                    />
+                    {a.state}
+                  </td>
+                  <td>{a.baseline_us.toFixed(1)} us</td>
+                  <td>{a.candidate_us.toFixed(1)} us</td>
+                  <td className={a.delta_us > 50 ? "delta-bad" : ""}>
+                    {a.delta_us >= 0 ? "+" : ""}
+                    {a.delta_us.toFixed(1)} us
+                  </td>
+                  <td>{a.contribution_pct >= 0 ? "+" : ""}{a.contribution_pct.toFixed(1)}%</td>
+                  <td style={{ color: "var(--muted)" }}>
+                    {ev
+                      ? `t=${ev.trace_start_us.toFixed(0)}us CPU:${String(ev.cpu).padStart(2, "0")} ${ev.qnx_event} (${ev.duration_us.toFixed(1)}us)${ev.blocker_detail ? ` — ${ev.blocker_detail}` : ""}`
+                      : "—"}
+                  </td>
+                </tr>
+              );
+            })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
