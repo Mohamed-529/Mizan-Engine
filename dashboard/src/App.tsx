@@ -217,3 +217,77 @@ export default function App() {
             >
               Custom Binary
             </button>
+          </div>
+
+          {execType === "reference" ? (
+            <label style={{ fontSize: 11, color: "var(--muted)" }}>
+              Candidate Build Mode
+              <select
+                value={candidateMode}
+                onChange={(e) => setCandidateMode(e.target.value)}
+                style={{ marginTop: 4 }}
+              >
+                {SCENARIOS.map((s) => (
+                  <option key={s.value} value={s.value}>
+                    {s.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <>
+              <label style={{ fontSize: 11, color: "var(--muted)" }}>
+                Baseline QNX Binary Path
+                <input
+                  type="text"
+                  value={baselineBinary}
+                  onChange={(e) => setBaselineBinary(e.target.value)}
+                  style={{ marginTop: 4 }}
+                />
+              </label>
+              <label style={{ fontSize: 11, color: "var(--muted)" }}>
+                Candidate QNX Binary Path
+                <input
+                  type="text"
+                  value={candidateBinary}
+                  onChange={(e) => setCandidateBinary(e.target.value)}
+                  style={{ marginTop: 4 }}
+                />
+              </label>
+              <label style={{ fontSize: 11, color: "var(--muted)" }}>
+                CLI Arguments
+                <input
+                  type="text"
+                  value={customArgs}
+                  onChange={(e) => setCustomArgs(e.target.value)}
+                  style={{ marginTop: 4 }}
+                />
+              </label>
+            </>
+          )}
+
+          <label style={{ fontSize: 11, color: "var(--muted)" }}>
+            Hard Deadline Contract (us)
+            <input
+              type="number"
+              value={deadlineUs}
+              onChange={(e) => setDeadlineUs(Number(e.target.value))}
+              style={{ marginTop: 4 }}
+            />
+          </label>
+          <label
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+              fontSize: 11,
+              color: "var(--muted)",
+              cursor: "pointer",
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={injectInterferer}
+              onChange={(e) => setInjectInterferer(e.target.checked)}
+              style={{ width: "auto" }}
+            />
