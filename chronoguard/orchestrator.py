@@ -368,3 +368,189 @@ class QNXOrchestrator:
             )
 
         local_kev = run_dir / f"{label}.kev"
+        local_txt = run_dir / f"{label}_trace.txt"
+        local_out = run_dir / f"{label}_traced.jsonl"
+
+        self.scp_pull(remote_kev, local_kev)
+        self.scp_pull(remote_out, local_out)
+
+        out_text = local_out.read_text(encoding="utf-8", errors="replace") if local_out.exists() else ""
+        meta, samples = self.parse_jsonl_output(out_text)
+
+        # Decode .kev using official QNX SDP 8.0 traceprinter on host
+        wsl_kev = _win_to_wsl_path(local_kev)
+        wsl_txt = _win_to_wsl_path(local_txt)
+        tp_res = self._run_host_bash(
+            f"set -e; source {shlex.quote(self.target.qnx_sdp_env)}; "
+            f"traceprinter -f {shlex.quote(wsl_kev)} -o {shlex.quote(wsl_txt)}",
+            timeout=90,
+        )
+        if tp_res.returncode != 0:
+            return (
+                meta,
+                samples,
+                TraceSummary(
+                    trace_file=str(local_txt),
+                    total_events=0,
+                    duration_us=0.0,
+                    cycles_per_sec=int(meta.get("cycles_per_sec", 1_000_000_000)),
+                    target_pid=int(meta["pid"]) if "pid" in meta else None,
+                    integrity_ok=False,
+                    integrity_warnings=[f"traceprinter decode failed: {tp_res.stderr.strip()}"],
+                ),
+            )
+
+        summary = parse_traceprinter_file(
+            local_txt,
+            target_pid=int(meta["pid"]) if "pid" in meta else None,
+            fallback_cps=int(meta.get("cycles_per_sec", 1_000_000_000)),
+        )
+        return meta, samples, summary
+
+    def execute_ab_experiment(
+        self,
+        contract: TimingContract,
+        baseline_mode: str = "baseline",
+        candidate_mode: str = "mutex_contention",
+        baseline_binary: Optional[Path] = None,
+        candidate_binary: Optional[Path] = None,
+        baseline_extra_args: str = "",
+        candidate_extra_args: str = "",
+        inject_interferer: bool = False,
+        interferer_prio: int = 35,
+        runs_root: Optional[Path] = None,
+        run_id: Optional[str] = None,
+    ) -> Tuple[GateVerdict, Path]:
+        """Run complete real QNX 8.0 Baseline vs Candidate experiment and persist forensic bundle."""
+        health = self.check_health()
+        if not health.get("connected"):
+            raise RuntimeError(f"QNX 8.0 target unreachable at {self.target.host}:{self.target.port}: {health.get('error')}")
+
+        ts_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        run_id = run_id or f"cg-{baseline_mode}-vs-{candidate_mode}-{ts_id}"
+        if not _RE_SAFE_RUN_ID.match(run_id):
+            raise ValueError(f"Invalid run_id (must match ^[a-zA-Z0-9._-]{{1,80}}$): {run_id!r}")
+        runs_base = runs_root or (self.workspace_root / "runs")
+        run_dir = (runs_base / run_id).resolve()
+        if not is_path_within(run_dir, runs_base):
+            raise ValueError("Path traversal detected in run_id.")
+        run_dir.mkdir(parents=True, exist_ok=True)
+
+        ref_workload, ref_interferer = self.ensure_reference_binaries_built()
+        base_bin_local = baseline_binary or ref_workload
+        cand_bin_local = candidate_binary or ref_workload
+        validate_elf_binary(base_bin_local)
+        validate_elf_binary(cand_bin_local)
+
+        remote_base = self.deploy_binary(base_bin_local, "cg_baseline")
+        remote_cand = self.deploy_binary(cand_bin_local, "cg_candidate")
+        remote_intf = self.deploy_binary(ref_interferer, "cg_interferer")
+
+        safe_b_args = sanitize_cli_args(baseline_extra_args)
+        safe_c_args = sanitize_cli_args(candidate_extra_args)
+
+        common_flags = (
+            f"--iterations {int(contract.iterations)} --warmup {int(contract.warmup)} "
+            f"--period-us {int(contract.period_us)} --deadline-us {int(contract.deadline_us)}"
+        )
+
+        if baseline_binary is None:
+            base_cmd = f"{shlex.quote(remote_base)} --mode {shlex.quote(baseline_mode)} {common_flags} {safe_b_args}".strip()
+        else:
+            base_cmd = f"{shlex.quote(remote_base)} {safe_b_args}".strip()
+
+        if candidate_binary is None:
+            cand_cmd = f"{shlex.quote(remote_cand)} --mode {shlex.quote(candidate_mode)} {common_flags} {safe_c_args}".strip()
+        else:
+            cand_cmd = f"{shlex.quote(remote_cand)} {safe_c_args}".strip()
+
+        intf_cmd = None
+        if inject_interferer:
+            safe_prio = max(1, min(63, int(interferer_prio)))
+            dur_ms = int(((contract.iterations + contract.warmup) * contract.period_us) / 1000) + 500
+            intf_cmd = (
+                f"{shlex.quote(remote_intf)} --prio {safe_prio} "
+                f"--duration-ms {dur_ms} --burn-us 2000 --sleep-us 1500"
+            )
+
+        # Phase A: Clean measurement runs (no tracelogger overhead)
+        b_meta, b_samples, b_raw = self._run_clean_pass(base_cmd, runs=contract.runs)
+        c_meta, c_samples, c_raw = self._run_clean_pass(cand_cmd, runs=contract.runs, interferer_cmd=intf_cmd)
+
+        (run_dir / "baseline_samples.jsonl").write_text("\n".join(b_raw), encoding="utf-8")
+        (run_dir / "candidate_samples.jsonl").write_text("\n".join(c_raw), encoding="utf-8")
+
+        # Phase B: Diagnostic kernel trace runs (with tracelogger -w + TraceEvent markers)
+        trace_secs = max(2, int(((contract.iterations + contract.warmup) * contract.period_us) / 1_000_000) + 1)
+        b_trace_cmd = f"{base_cmd} --trace-markers" if baseline_binary is None else base_cmd
+        c_trace_cmd = f"{cand_cmd} --trace-markers" if candidate_binary is None else cand_cmd
+
+        _, b_traced_samples, b_trace = self._run_traced_pass(b_trace_cmd, "baseline", run_dir, trace_seconds=trace_secs)
+        _, _, c_trace = self._run_traced_pass(
+            c_trace_cmd, "candidate", run_dir, trace_seconds=trace_secs, interferer_cmd=intf_cmd
+        )
+
+        # Compute per-job Critical-Path Diff + Cross-Thread Causal Dependency Graphs
+        cps_for_cp = int(c_meta.get("cycles_per_sec") or b_meta.get("cycles_per_sec") or c_trace.cycles_per_sec)
+        cp_diff = compute_critical_path_diff(
+            baseline_trace_txt=run_dir / "baseline_trace.txt",
+            candidate_trace_txt=run_dir / "candidate_trace.txt",
+            baseline_pid=b_trace.target_pid,
+            candidate_pid=c_trace.target_pid,
+            fallback_cps=cps_for_cp,
+        )
+        b_graph = build_causal_graph(run_dir / "baseline_trace.txt", b_trace.target_pid, fallback_cps=cps_for_cp)
+        c_graph = build_causal_graph(run_dir / "candidate_trace.txt", c_trace.target_pid, fallback_cps=cps_for_cp)
+
+        # Compute measured diagnostic trace overhead % (Baseline traced vs clean median)
+        trace_overhead_pct: Optional[float] = None
+        if b_samples and b_traced_samples:
+            clean_med = summarize_samples(b_samples).median_us
+            traced_med = summarize_samples(b_traced_samples).median_us
+            if clean_med > 1e-6:
+                trace_overhead_pct = round(max(0.0, ((traced_med - clean_med) / clean_med) * 100.0), 2)
+
+        comparison = compare_distributions(b_samples, c_samples, alpha=contract.alpha)
+        uname = str(health.get("uname", "QNX 8.0.0 x86_64"))
+        cps = int(c_meta.get("cycles_per_sec") or b_meta.get("cycles_per_sec") or c_trace.cycles_per_sec)
+
+        env = EnvironmentFingerprint(
+            target_host=f"{self.target.host}:{self.target.port}",
+            target_uname=uname,
+            qnx_version="8.0.0" if "8.0" in uname else uname,
+            cycles_per_sec=cps,
+            cpu_count=2,
+            is_virtualized=True,
+            timestamp_utc=datetime.now(timezone.utc).isoformat(),
+            baseline_binary_sha256=_sha256_file(base_bin_local),
+            candidate_binary_sha256=_sha256_file(cand_bin_local),
+        )
+
+        verdict = evaluate_release_gate(
+            run_id=run_id,
+            contract=contract,
+            environment=env,
+            comparison=comparison,
+            baseline_trace=b_trace,
+            candidate_trace=c_trace,
+            trace_overhead_pct=trace_overhead_pct,
+            critical_path_diff=cp_diff.to_dict(),
+            baseline_graph=b_graph.to_dict(),
+            candidate_graph=c_graph.to_dict(),
+        )
+
+        # Persist complete forensic bundle (including raw sample arrays for dashboard charts)
+        write_json_report(verdict, run_dir / "report.json")
+        write_markdown_report(verdict, run_dir / "report.md")
+        write_junit_xml(verdict, run_dir / "junit.xml")
+        (run_dir / "samples.json").write_text(
+            json.dumps(
+                {
+                    "baseline": [s.__dict__ for s in b_samples],
+                    "candidate": [s.__dict__ for s in c_samples],
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        return verdict, run_dir
