@@ -183,3 +183,188 @@ class QNXOrchestrator:
     def _ssh_opts(self) -> str:
         return (
             f"-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "
+            f"-o ConnectTimeout=8 -o LogLevel=ERROR -i {shlex.quote(self.target.ssh_key)}"
+        )
+
+    def ssh_exec(self, remote_cmd: str, timeout: int = 90) -> subprocess.CompletedProcess:
+        script = (
+            f"ssh {self._ssh_opts()} -p {int(self.target.port)} -- "
+            f"{shlex.quote(self.target.user)}@{shlex.quote(self.target.host)} "
+            f"{shlex.quote(remote_cmd)}"
+        )
+        return self._run_host_bash(script, timeout=timeout)
+
+    def scp_push(self, local_path: Path, remote_path: str, timeout: int = 60) -> subprocess.CompletedProcess:
+        wsl_src = _win_to_wsl_path(local_path)
+        script = (
+            f"scp {self._ssh_opts()} -P {self.target.port} "
+            f"{shlex.quote(wsl_src)} "
+            f"{shlex.quote(self.target.user)}@{shlex.quote(self.target.host)}:{shlex.quote(remote_path)}"
+        )
+        return self._run_host_bash(script, timeout=timeout)
+
+    def scp_pull(self, remote_path: str, local_path: Path, timeout: int = 60) -> subprocess.CompletedProcess:
+        local_path.parent.mkdir(parents=True, exist_ok=True)
+        wsl_dst = _win_to_wsl_path(local_path)
+        script = (
+            f"scp {self._ssh_opts()} -P {self.target.port} "
+            f"{shlex.quote(self.target.user)}@{shlex.quote(self.target.host)}:{shlex.quote(remote_path)} "
+            f"{shlex.quote(wsl_dst)}"
+        )
+        return self._run_host_bash(script, timeout=timeout)
+
+    def check_health(self) -> Dict[str, object]:
+        res = self.ssh_exec("uname -a && pidin info | head -n 5 && which tracelogger", timeout=15)
+        if res.returncode != 0:
+            return {
+                "connected": False,
+                "error": (res.stderr or res.stdout or "SSH connection failed").strip(),
+                "host": f"{self.target.host}:{self.target.port}",
+            }
+        lines = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
+        uname = lines[0] if lines else "QNX 8.0"
+        return {
+            "connected": True,
+            "host": f"{self.target.host}:{self.target.port}",
+            "uname": uname,
+            "info": lines[1:],
+        }
+
+    def ensure_reference_binaries_built(self) -> Tuple[Path, Path]:
+        workload = self.target_bin_dir / "cg_workload"
+        interferer = self.target_bin_dir / "cg_interferer"
+        if not workload.exists() or not interferer.exists():
+            wsl_target = _win_to_wsl_path(self.workspace_root / "target")
+            res = self._run_host_bash(
+                f"set -e; source {shlex.quote(self.target.qnx_sdp_env)}; cd {shlex.quote(wsl_target)}; make",
+                timeout=90,
+            )
+            if res.returncode != 0:
+                raise RuntimeError(f"Failed to cross-compile target agent with qcc:\n{res.stderr}\n{res.stdout}")
+        return workload, interferer
+
+    def deploy_binary(self, local_bin: Path, remote_name: str) -> str:
+        self.ssh_exec(f"mkdir -p {shlex.quote(self.target.remote_dir)}", timeout=15)
+        remote_path = f"{self.target.remote_dir}/{remote_name}"
+        res = self.scp_push(local_bin, remote_path)
+        if res.returncode != 0:
+            raise RuntimeError(f"SCP push failed for {local_bin}: {res.stderr}")
+        self.ssh_exec(f"chmod +x {shlex.quote(remote_path)}", timeout=15)
+        return remote_path
+
+    def parse_jsonl_output(self, text: str) -> Tuple[Dict[str, object], List[SampleRecord]]:
+        meta: Dict[str, object] = {}
+        samples: List[SampleRecord] = []
+        for line in text.splitlines():
+            line = line.strip()
+            if not line.startswith("{"):
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if row.get("type") == "meta":
+                meta = row
+            elif row.get("type") == "sample":
+                samples.append(
+                    SampleRecord(
+                        job_id=int(row.get("job_id", len(samples))),
+                        total_us=float(row["total_us"]),
+                        mutex_wait_us=float(row.get("mutex_wait_us", 0.0)),
+                        ipc_us=float(row.get("ipc_us", 0.0)),
+                        compute_us=float(row.get("compute_us", 0.0)),
+                        deadline_us=float(row.get("deadline_us", 0.0)),
+                        deadline_missed=bool(row.get("deadline_missed", 0)),
+                        functional_ok=bool(row.get("functional_ok", 1)),
+                        release_jitter_us=float(row.get("release_jitter_us", 0.0)),
+                    )
+                )
+        return meta, samples
+
+    def cleanup_target_processes(self) -> None:
+        """Best-effort cleanup of stray ChronoGuard workloads or tracelogger on QNX 8.0 target."""
+        try:
+            self.ssh_exec(
+                "slay -f cg_baseline cg_candidate cg_interferer tracelogger 2>/dev/null || true",
+                timeout=10,
+            )
+        except Exception:
+            pass
+
+    def _run_clean_pass(
+        self,
+        remote_cmd: str,
+        runs: int,
+        interferer_cmd: Optional[str] = None,
+        cmd_timeout: int = 90,
+    ) -> Tuple[Dict[str, object], List[SampleRecord], List[str]]:
+        all_samples: List[SampleRecord] = []
+        raw_lines: List[str] = []
+        last_meta: Dict[str, object] = {}
+        for r in range(runs):
+            if interferer_cmd:
+                cmd = f"({interferer_cmd}) & IPID=$!; {remote_cmd}; wait $IPID 2>/dev/null || true"
+            else:
+                cmd = remote_cmd
+            try:
+                res = self.ssh_exec(cmd, timeout=cmd_timeout)
+            except subprocess.TimeoutExpired as exc:
+                self.cleanup_target_processes()
+                raise TimeoutError(
+                    f"QNX target execution timed out after {cmd_timeout}s (run {r+1}/{runs}); remote processes cleaned up."
+                ) from exc
+            if res.returncode != 0:
+                self.cleanup_target_processes()
+                raise RuntimeError(f"QNX target execution failed (run {r+1}/{runs}): {res.stderr}")
+            raw_lines.append(res.stdout)
+            meta, samples = self.parse_jsonl_output(res.stdout)
+            if meta:
+                last_meta = meta
+            # Assign monotonically increasing job_id across repeated runs so variable-length runs never collide
+            for s in samples:
+                s.job_id = len(all_samples)
+                all_samples.append(s)
+        return last_meta, all_samples, raw_lines
+
+    def _run_traced_pass(
+        self,
+        remote_cmd: str,
+        label: str,
+        run_dir: Path,
+        trace_seconds: int = 2,
+        interferer_cmd: Optional[str] = None,
+    ) -> Tuple[Dict[str, object], List[SampleRecord], TraceSummary]:
+        if not _RE_SAFE_RUN_ID.match(label):
+            raise ValueError(f"Invalid trace label: {label!r}")
+        remote_kev = f"/dev/shmem/cg_{label}.kev"
+        remote_out = f"{self.target.remote_dir}/{label}_traced.jsonl"
+        if interferer_cmd:
+            inner = f"({interferer_cmd}) & IPID=$!; {remote_cmd} > {shlex.quote(remote_out)}; wait $IPID 2>/dev/null || true"
+        else:
+            inner = f"{remote_cmd} > {shlex.quote(remote_out)}"
+
+        q_kev = shlex.quote(remote_kev)
+        q_out = shlex.quote(remote_out)
+        trace_script = (
+            f"rm -f {q_kev} {q_out}; "
+            f"/system/bin/tracelogger -w -s {int(trace_seconds)} -f {q_kev} & "
+            f"TLPID=$!; sleep 0.15; {inner}; wait $TLPID 2>/dev/null || true; "
+            f"ls -l {q_kev}"
+        )
+        res = self.ssh_exec(trace_script, timeout=90)
+        if res.returncode != 0:
+            return (
+                {},
+                [],
+                TraceSummary(
+                    trace_file=str(run_dir / f"{label}.txt"),
+                    total_events=0,
+                    duration_us=0.0,
+                    cycles_per_sec=1_000_000_000,
+                    target_pid=None,
+                    integrity_ok=False,
+                    integrity_warnings=[f"tracelogger capture failed: {res.stderr.strip()}"],
+                ),
+            )
+
+        local_kev = run_dir / f"{label}.kev"
