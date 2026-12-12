@@ -35,3 +35,40 @@
   INTR_STORM IST: total=2116 (45,607.6 us), device_IST=258 (4,879.2 us)
   Positive Finding: INTERRUPT_INTERFERENCE (total IST +1,693.8 us, device IST +251 activations / +4,879.2 us)
   Negative Control: []
+  ```
+- **Automated Tests:** `test_interrupt_interference_positive_and_negative` — **PASSED**.
+
+---
+
+## 3. Task 3 — Long-Duration Stability & Soak Testing (`5-MIN LIVE VERIFIED`)
+
+- **Executed Live on QNX 8.0:** 15 consecutive 20-second windows (**5 minutes 43 seconds continuous wall-clock, `30,000` real QNX 8.0 jobs** at 100 Hz / `10 ms` period, `2500 us` hard deadline), isolated from unrelated load.
+- **Measured Results:**
+  - **Completed Jobs:** `30,000 / 30,000`
+  - **Deadline Misses (`> 2500 us`):** **`0 / 30,000`** (`0.00%`)
+  - **Functional Failures:** **`0 / 30,000`** (`0.00%`)
+  - **Latency Distribution:** `P50 = 613.35 us`, `P95 = 770.29 us`, `P99 = 910.85 us`, `Max = 2426.52 us`
+  - **Drift / Trend:** `slope = +0.001 us/job`, `early_vs_late = +8.7 us` (zero false `SOAK_DEGRADATION`)
+  - **QNX System Memory & Threads (`pidin info`):** W01 `FreeMem: 834MB/1023MB, Processes: 22, Threads: 116` → W15 `FreeMem: 832MB/1023MB, Processes: 22, Threads: 116` (zero memory/thread/process leak)
+  - **Periodic `tracelogger -w` Trace Integrity (W01, W08, W15):** `3 / 3` `integrity_ok = True` (`14,081` → `14,820` events, `0` dropped buffers)
+- **Timeboxed Scope Disclosure:** The 5-minute (`30,000`-job) live soak is complete and verified. 30-minute and 60-minute endurance runs were not executed in-session due to hackathon submission timeboxing, and can be run directly via the soak harness (`WINDOWS=90` / `WINDOWS=180`). Controlled positive drift detection was separately verified in `adv-soak-drift` (`996.2 -> 2374.1 us`, `SOAK_DEGRADATION`).
+
+---
+
+## 4. Task 4 — Physical Hardware Readiness (`CHECKLIST COMPLETE; HARDWARE EXTERNAL BLOCKER`)
+
+- Complete Raspberry Pi 4 Model B (`aarch64le`, `com.qnx.qnx800.quickstart.rpi4`) & generic x86_64 deployment checklist documented in [HARDWARE_VALIDATION.md](HARDWARE_VALIDATION.md).
+- ARM64 (`gcc_ntoaarch64le`) cross-compilation verified (`ELF 64-bit LSB pie executable, ARM aarch64, interpreter /usr/lib/ldqnx-64.so.2`).
+- **Remaining External Blocker:** No physical QNX 8.0 board attached or remotely accessible during development; zero physical hardware timing guarantees claimed from QEMU/KVM.
+
+---
+
+## 5. Final Verification & Release Readiness Summary
+
+- **Automated Test Suite:** **`29 / 29 PASSED (1.352s)`** (`test_engine.py`, `test_hardening.py`, `test_security.py`, `test_causal_graph.py`).
+- **All 14 Regression Categories:** **14 / 14** verified with positive + negative controls ([CAPABILITY_GAP_MATRIX.md](CAPABILITY_GAP_MATRIX.md)).
+- **Original 5 Boolean Gates (`[FALSE, TRUE, TRUE, TRUE, TRUE]`):** Verified in [BOOLEAN_GATE_REPORT.md](BOOLEAN_GATE_REPORT.md).
+- **Remaining User-Owned Actions:**
+  1. Push `main` + tags (`git push -u origin main --tags`) to a public GitHub repository to trigger live GitHub Actions CI.
+  2. Optional: rotate non-commercial QNX license key in myQNX License Manager.
+  3. Record 3-minute live demo using [DEMO_AND_DEVPOST.md](DEMO_AND_DEVPOST.md) and complete any final UI/UX polish via Codex.
