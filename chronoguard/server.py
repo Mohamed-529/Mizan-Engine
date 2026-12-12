@@ -181,3 +181,187 @@ def make_http_server(
                 if candidate.exists():
                     raw = candidate.read_bytes()
                     ctype = mimetypes.guess_type(candidate.name)[0] or "application/octet-stream"
+                    self.send_response(200)
+                    self.send_header("Content-Type", ctype)
+                    self._add_security_headers(include_cors=False)
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
+
+            self._send_json({"error": "Not found"}, status=404)
+
+        def do_POST(self) -> None:
+            parsed = urllib.parse.urlparse(self.path)
+            if parsed.path != "/api/runs/execute":
+                self._send_json({"error": "Not found"}, status=404)
+                return
+
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                self._send_json({"error": "Invalid Content-Length header."}, status=400)
+                return
+            if length < 0:
+                self._send_json({"error": "Negative Content-Length header rejected."}, status=400)
+                return
+            if length > 65536:
+                self._send_json({"error": "Request body exceeds 64 KB safety limit."}, status=413)
+                return
+            raw_body = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                payload = json.loads(raw_body.decode("utf-8"))
+            except json.JSONDecodeError:
+                self._send_json({"error": "Invalid JSON body"}, status=400)
+                return
+            if not isinstance(payload, dict):
+                self._send_json({"error": "JSON payload must be an object."}, status=400)
+                return
+
+            exec_type = str(payload.get("execution_type", "reference"))
+            b_mode = str(payload.get("baseline_mode", "baseline"))
+            c_mode = str(payload.get("candidate_mode", "mutex_contention"))
+            b_bin_path = None
+            c_bin_path = None
+            b_extra = str(payload.get("baseline_args", "")).strip()
+            c_extra = str(payload.get("candidate_args", "")).strip()
+
+            if exec_type == "custom_binary":
+                if not enable_custom_binaries:
+                    self._send_json(
+                        {
+                            "error": "Custom binary execution over HTTP API is disabled by default. "
+                            "Restart server with --enable-custom-binaries for trusted local developer use."
+                        },
+                        status=403,
+                    )
+                    return
+                raw_b = str(payload.get("baseline_binary", "")).strip()
+                raw_c = str(payload.get("candidate_binary", "")).strip()
+                if not raw_b or not raw_c:
+                    self._send_json({"error": "Both baseline_binary and candidate_binary paths are required."}, status=400)
+                    return
+                b_bin_path = (workspace_root / raw_b).resolve() if not Path(raw_b).is_absolute() else Path(raw_b).resolve()
+                c_bin_path = (workspace_root / raw_c).resolve() if not Path(raw_c).is_absolute() else Path(raw_c).resolve()
+                if not any(is_path_within(b_bin_path, d) for d in allowed_bin_dirs) or not any(
+                    is_path_within(c_bin_path, d) for d in allowed_bin_dirs
+                ):
+                    self._send_json(
+                        {"error": "Custom binary paths must reside inside allowed directories (examples/ or target/build/)."},
+                        status=400,
+                    )
+                    return
+                try:
+                    validate_elf_binary(b_bin_path)
+                    validate_elf_binary(c_bin_path)
+                except (FileNotFoundError, ValueError) as exc:
+                    self._send_json({"error": str(exc)}, status=400)
+                    return
+            elif exec_type == "reference":
+                if b_mode not in ALLOWED_WORKLOAD_MODES or c_mode not in ALLOWED_WORKLOAD_MODES:
+                    self._send_json({"error": f"Mode must be one of {sorted(ALLOWED_WORKLOAD_MODES)}"}, status=400)
+                    return
+            else:
+                self._send_json({"error": "execution_type must be 'reference' or 'custom_binary'"}, status=400)
+                return
+
+            try:
+                sanitize_cli_args(b_extra)
+                sanitize_cli_args(c_extra)
+            except ValueError as exc:
+                self._send_json({"error": f"Unsafe CLI arguments rejected: {exc}"}, status=400)
+                return
+
+            try:
+                deadline_val = float(payload.get("deadline_us", 2500.0))
+                max_p95_val = float(payload.get("max_p95_us", max(2000.0, deadline_val * 0.8)))
+                max_p99_val = float(payload.get("max_p99_us", max(2400.0, deadline_val * 0.96)))
+                runs_val = int(payload.get("runs", 2))
+                iters_val = int(payload.get("iterations", 45))
+                warmup_val = int(payload.get("warmup", 10))
+            except (TypeError, ValueError):
+                self._send_json({"error": "Invalid numeric contract parameter."}, status=400)
+                return
+
+            if (
+                not math.isfinite(deadline_val)
+                or not math.isfinite(max_p95_val)
+                or not math.isfinite(max_p99_val)
+                or deadline_val <= 0
+                or max_p95_val <= 0
+                or max_p99_val <= 0
+                or runs_val < 1
+                or runs_val > 10
+                or iters_val < 10
+                or iters_val > 500
+                or warmup_val < 0
+            ):
+                self._send_json(
+                    {"error": "Invalid contract bounds: finite positive thresholds, 1<=runs<=10, 10<=iterations<=500, warmup>=0."},
+                    status=400,
+                )
+                return
+
+            contract = TimingContract(
+                name=str(payload.get("name", f"{b_mode}-vs-{c_mode}")),
+                deadline_us=deadline_val,
+                max_p95_us=max_p95_val,
+                max_p99_us=max_p99_val,
+                runs=runs_val,
+                iterations=iters_val,
+                warmup=warmup_val,
+            )
+            inject_intf = bool(payload.get("inject_interferer", False))
+
+            if not exec_lock.acquire(blocking=False):
+                self._send_json(
+                    {"error": "Another live QNX 8.0 experiment is currently running. Wait for it to finish."},
+                    status=409,
+                )
+                return
+
+            try:
+                verdict, run_dir = orch.execute_ab_experiment(
+                    contract=contract,
+                    baseline_mode=b_mode,
+                    candidate_mode=c_mode,
+                    baseline_binary=b_bin_path,
+                    candidate_binary=c_bin_path,
+                    baseline_extra_args=b_extra,
+                    candidate_extra_args=c_extra,
+                    inject_interferer=inject_intf,
+                )
+                samples = json.loads((run_dir / "samples.json").read_text(encoding="utf-8"))
+                self._send_json({"report": verdict.to_dict(), "samples": samples}, status=200)
+            except Exception as exc:
+                print(f"[ChronoGuard API ERROR] {type(exc).__name__}: {exc}")
+                self._send_json({"error": "Experiment execution failed; check server logs for details."}, status=500)
+            finally:
+                exec_lock.release()
+
+    return ThreadingHTTPServer((host, port), Handler)
+
+
+def serve_dashboard(
+    workspace_root: Path,
+    target: TargetConfig,
+    host: str = "127.0.0.1",
+    port: int = 8080,
+    enable_custom_binaries: bool = False,
+    allow_remote_bind: bool = False,
+) -> None:
+    server = make_http_server(
+        workspace_root=workspace_root,
+        target=target,
+        host=host,
+        port=port,
+        enable_custom_binaries=enable_custom_binaries,
+        allow_remote_bind=allow_remote_bind,
+    )
+    print(f"[ChronoGuard] Dashboard & API listening on http://{host}:{port}")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
