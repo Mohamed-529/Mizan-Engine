@@ -19,10 +19,11 @@ jobs:
         run: |
           python3 -m pip install --no-deps -e .
           chronoguard --help
-      - name: Verify React dashboard TypeScript & Vite build
+      - name: Verify React dashboard TypeScript, integration tests & Vite build
         working-directory: dashboard
         run: |
           npm ci --no-audit --no-fund
+          npm test
           npm run build
 
   qnx8-realtime-gate:

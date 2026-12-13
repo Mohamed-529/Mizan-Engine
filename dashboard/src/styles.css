@@ -267,7 +267,7 @@ select:focus-visible,
 /* ==================== PERSISTENT TOP BAR ==================== */
 .ws-topbar {
   min-height: 48px;
-  padding: 6px 16px;
+  padding: 4px 12px;
   background: var(--chrome-surface);
   color: var(--on-chrome);
   border-bottom: 1px solid var(--chrome-border);
@@ -275,7 +275,7 @@ select:focus-visible,
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 6px;
 }
 
 .ws-topbar-left,
@@ -283,12 +283,12 @@ select:focus-visible,
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
 }
 
 .ws-stage-chip {
-  padding: 3px 8px;
+  padding: 3px 7px;
   border-radius: 3px;
   background: var(--chrome-recessed);
   border: 1px solid var(--chrome-border);
@@ -305,13 +305,16 @@ select:focus-visible,
 
 .ws-run-select {
   height: 28px;
-  max-width: 210px;
-  padding: 0 8px;
+  max-width: 175px;
+  padding: 0 6px;
   background: var(--chrome-recessed);
   border: 1px solid var(--chrome-border);
   border-radius: 4px;
   color: var(--on-chrome);
   font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .ws-chrome-btn {
@@ -320,7 +323,7 @@ select:focus-visible,
   justify-content: center;
   gap: 5px;
   height: 28px;
-  padding: 0 9px;
+  padding: 0 7px;
   border-radius: 4px;
   background: var(--chrome-recessed);
   border: 1px solid var(--chrome-border);
@@ -721,9 +724,10 @@ select:focus-visible,
 .verdict-main {
   display: flex;
   align-items: flex-start;
-  gap: 12px;
-  flex: 1;
-  min-width: 280px;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  flex: 1 1 320px;
+  min-width: 0;
 }
 
 .verdict-actions {

@@ -3,8 +3,10 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
+  COMPETITOR_BENCHMARK_SUMMARY,
   DETECTION_COVERAGE_14,
   FAILURE_CATEGORY_TAXONOMY,
+  RTOS_SCOPE_AND_ROADMAP,
   WORKLOAD_MODES,
 } from "../src/data/showcaseCatalog";
 import {
@@ -606,4 +608,199 @@ test("7. Timeline, Shell states, PASS/FAIL/INCONCLUSIVE verdicts, Studio, and ac
   assert.ok(studioHtml.includes("Running on QNX 8.0..."));
   assert.ok(studioHtml.includes("disabled by default (403)"));
   assert.ok(studioHtml.includes("disabled=\"\""));
+});
+
+test("8. Deadlock cycle_edges projection & antiparallel perpendicular offset separation", () => {
+  const topo = buildCausalTopology({
+    target_pid: 25440278,
+    nodes: {
+      "25440278:4": { pid: 25440278, tid: 4, priority: 30 },
+      "25440278:5": { pid: 25440278, tid: 5, priority: 30 },
+    },
+    edges: [],
+    transitive_chains: [],
+    deadlock_detected: true,
+    deadlock_classification: "CONFIRMED_DEADLOCK_CYCLE",
+    deadlock_threads: ["25440278:4", "25440278:5"],
+    deadlock_cycle_edges: [
+      { waiter: "25440278:4", owner: "25440278:5", sync_p: "0x2591637010", timestamp_us: 179454.91, cpu: 1 },
+      { waiter: "25440278:5", owner: "25440278:4", sync_p: "0x2591637018", timestamp_us: 180122.79, cpu: 0 },
+    ],
+    deadlock_detail: "CONFIRMED circular wait-for deadlock cycle (2 edges)",
+    interrupt_events: 0,
+    interrupt_total_us: 0,
+    memory_ker_calls: 0,
+    cpu_migrations: 0,
+  });
+
+  assert.equal(topo.mode, "GRAPH");
+  assert.equal(topo.patternBadge, "CONFIRMED_DEADLOCK_CYCLE");
+  assert.equal(topo.edges.length, 2);
+  assert.notEqual(topo.edges[0].labelY, topo.edges[1].labelY, "Antiparallel edge labels must separate");
+
+  const suspected = buildCausalTopology({
+    target_pid: 100,
+    nodes: { "100:1": { pid: 100, tid: 1, priority: 30 }, "100:2": { pid: 100, tid: 2, priority: 30 } },
+    edges: [
+      {
+        src: "100:1",
+        dst: "100:2",
+        edge_type: "MUTEX_WAITS_ON",
+        evidence_level: "INFERRED",
+        count: 1,
+        total_wait_us: 90000,
+        max_wait_us: 90000,
+        sample_timestamp_us: 1000,
+        sample_cpu: 0,
+        detail: "Simultaneous THMUTEX cluster",
+      },
+    ],
+    transitive_chains: [],
+    deadlock_detected: true,
+    deadlock_classification: "SUSPECTED_DEADLOCK",
+    deadlock_threads: ["100:1", "100:2"],
+    deadlock_detail: "SUSPECTED deadlock",
+    interrupt_events: 0,
+    interrupt_total_us: 0,
+    memory_ker_calls: 0,
+    cpu_migrations: 0,
+  });
+  assert.equal(suspected.patternBadge, "SUSPECTED_DEADLOCK");
+});
+
+test("9. Async out-of-order run-detail race simulation ignores stale responses", async () => {
+  const seq = createRequestSequencer();
+  const applied: string[] = [];
+
+  const fetchSim = (runId: string, delayMs: number) => {
+    const token = seq.next();
+    return new Promise<void>((resolve) => {
+      setTimeout(() => {
+        if (seq.isCurrent(token)) {
+          applied.push(runId);
+        }
+        resolve();
+      }, delayMs);
+    });
+  };
+
+  const pSlow = fetchSim("run-old-slow", 30);
+  const pFast = fetchSim("run-new-fast", 5);
+  await Promise.all([pSlow, pFast]);
+  assert.deepEqual(applied, ["run-new-fast"]);
+});
+
+test("10. ExperimentStudio disables submit when disconnected, runningLive, or invalid", () => {
+  const runs: RunListItem[] = [];
+  const disconnectedHtml = renderToStaticMarkup(
+    <ExperimentStudioWorkspace
+      health={{ connected: false, host: "127.0.0.1:2222", error: "offline" }}
+      runs={runs}
+      runningLive={false}
+      runError={null}
+      lastCompletedRunId={null}
+      onExecute={async () => {}}
+      onSelectRun={() => {}}
+      onNavigateWorkspace={() => {}}
+    />
+  );
+  assert.ok(disconnectedHtml.includes("Target offline"));
+  assert.ok(disconnectedHtml.includes("disabled=\"\""));
+});
+
+test("11. All 18 FailureCategory values map cleanly for Jump to Kernel Trace Timeline", () => {
+  assert.equal(FAILURE_CATEGORY_TAXONOMY.length, 18);
+  assert.equal(mapFindingToKernelState("MUTEX_CONTENTION"), "MUTEX_WAIT");
+  assert.equal(mapFindingToKernelState("DEADLOCK_CYCLE"), "MUTEX_WAIT");
+  assert.equal(mapFindingToKernelState("IPC_SERVICE_DELAY"), "IPC_WAIT");
+  assert.equal(mapFindingToKernelState("MEMORY_PRESSURE"), "IPC_WAIT");
+  assert.equal(mapFindingToKernelState("SCHEDULING_DELAY"), "READY");
+  assert.equal(mapFindingToKernelState("INTERRUPT_INTERFERENCE"), "READY");
+  assert.equal(mapFindingToKernelState("EXECUTION_SLOWDOWN"), "ON_CPU");
+  assert.equal(mapFindingToKernelState("INCONCLUSIVE"), null);
+});
+
+test("12. CriticalPathTimeline renders active Selected Segment Inspector and state dimming", () => {
+  const rep = makeSampleReport("FAIL");
+  const seg = rep.critical_path_diff!.candidate_representative_job!.segments[1];
+  const html = renderToStaticMarkup(
+    <CriticalPathTimeline
+      diff={rep.critical_path_diff}
+      deadlineUs={2500}
+      highlightState="MUTEX_WAIT"
+      selectedSeg={{ track: "Candidate", seg }}
+    />
+  );
+  assert.ok(html.includes("CANDIDATE · MUTEX_WAIT"));
+  assert.ok(html.includes("1942.00 µs"));
+  assert.ok(html.includes("Blocked by 101:5 (prio=15)"));
+  assert.ok(html.includes("Priority Inversion Observed on Segment"));
+  assert.ok(html.includes("Clear (Esc)"));
+  assert.ok(html.includes("opacity:0.2"));
+});
+
+test("13. Full INCONCLUSIVE [2] report & integrity warnings render cleanly across workspaces", () => {
+  const rep = makeSampleReport("INCONCLUSIVE");
+  rep.trace_overhead_pct = 31.5;
+  rep.candidate_trace!.integrity_ok = false;
+  rep.candidate_trace!.integrity_warnings = ["Dropped 2 trace buffers"];
+
+  const gateHtml = renderToStaticMarkup(
+    <ReleaseGateWorkspace
+      runs={[]}
+      selectedId={rep.run_id}
+      report={rep}
+      reportCache={{}}
+      onSelectRun={() => {}}
+      onNavigateWorkspace={() => {}}
+    />
+  );
+  assert.ok(gateHtml.includes("RELEASE GATE: INCONCLUSIVE [2]"));
+
+  const traceHtml = renderToStaticMarkup(
+    <KernelTraceWorkspace
+      report={rep}
+      highlightState={null}
+      onHighlightStateChange={() => {}}
+      selectedSeg={null}
+      onSelectSegChange={() => {}}
+    />
+  );
+  assert.ok(traceHtml.includes("EXCEEDS CEILING"));
+  assert.ok(traceHtml.includes("Dropped 2 trace buffers"));
+});
+
+test("14. Null-report and empty-runs states render safely with zero NaN or undefined leaks", () => {
+  const html1 = renderToStaticMarkup(
+    <ReleaseGateWorkspace runs={[]} selectedId="" report={null} reportCache={{}} onSelectRun={() => {}} onNavigateWorkspace={() => {}} />
+  );
+  const html2 = renderToStaticMarkup(
+    <StatisticalRegressionWorkspace report={null} samples={{ baseline: [], candidate: [] }} />
+  );
+  const html3 = renderToStaticMarkup(
+    <CausalInvestigationWorkspace report={null} onJumpToTrace={() => {}} />
+  );
+  const html4 = renderToStaticMarkup(
+    <KernelTraceWorkspace report={null} highlightState={null} onHighlightStateChange={() => {}} selectedSeg={null} onSelectSegChange={() => {}} />
+  );
+  for (const h of [html1, html2, html3, html4]) {
+    assert.equal(h.includes("NaN"), false);
+    assert.equal(h.includes("undefined"), false);
+  }
+  assert.ok(html1.includes("No experiment run selected"));
+});
+
+test("15. Showcase discoverability data & keyboard accessibility attributes are present", () => {
+  assert.equal(DETECTION_COVERAGE_14.length, 14);
+  assert.ok(COMPETITOR_BENCHMARK_SUMMARY.some((c) => c.tool.includes("kevscope")));
+  assert.ok(COMPETITOR_BENCHMARK_SUMMARY.some((c) => c.tool.includes("qnx-rtcheck")));
+  assert.ok(RTOS_SCOPE_AND_ROADMAP.futureAdapters.some((a) => a.platform.includes("Linux PREEMPT_RT")));
+
+  const rep = makeSampleReport("FAIL");
+  const causalHtml = renderToStaticMarkup(
+    <CausalInvestigationWorkspace report={rep} onJumpToTrace={() => {}} />
+  );
+  assert.ok(causalHtml.includes('tabindex="0"'));
+  assert.ok(causalHtml.includes('role="button"'));
+  assert.ok(causalHtml.includes('role="tablist"'));
 });

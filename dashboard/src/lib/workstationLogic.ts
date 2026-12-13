@@ -275,6 +275,8 @@ export interface PositionedTopologyEdge {
   y1: number;
   x2: number;
   y2: number;
+  labelX: number;
+  labelY: number;
 }
 
 export interface CausalTopologyModel {
@@ -287,7 +289,7 @@ export interface CausalTopologyModel {
 export function buildCausalTopology(
   graph: CausalGraphSummary | null | undefined
 ): CausalTopologyModel {
-  if (!graph || !graph.edges || graph.edges.length === 0) {
+  if (!graph) {
     return {
       mode: "EVIDENCE_ONLY",
       patternBadge: "EVIDENCE-ONLY (NO GRAPH EDGES)",
@@ -296,9 +298,53 @@ export function buildCausalTopology(
     };
   }
 
-  // Prioritize blocking edges (MUTEX_WAITS_ON, IPC_WAITS_ON, INTERRUPT_PREEMPTED, PREEMPTED_BY)
-  const rankedEdges = [...graph.edges]
+  const combinedEdges: CausalGraphEdge[] = [...(graph.edges || [])];
+
+  // Project confirmed circular deadlock_cycle_edges if not already present in edges
+  if (graph.deadlock_cycle_edges && graph.deadlock_cycle_edges.length > 0) {
+    for (const ce of graph.deadlock_cycle_edges) {
+      if (!ce.waiter || !ce.owner) continue;
+      const alreadyExists = combinedEdges.some(
+        (e) =>
+          e.src === ce.waiter &&
+          e.dst === ce.owner &&
+          e.edge_type === "MUTEX_WAITS_ON" &&
+          e.evidence_level === "DIRECTLY_OBSERVED"
+      );
+      if (!alreadyExists) {
+        combinedEdges.push({
+          src: ce.waiter,
+          dst: ce.owner,
+          edge_type: "MUTEX_WAITS_ON",
+          evidence_level: "DIRECTLY_OBSERVED",
+          count: 1,
+          total_wait_us: 0,
+          max_wait_us: 0,
+          sample_timestamp_us: ce.timestamp_us ?? 0,
+          sample_cpu: ce.cpu ?? 0,
+          detail: `SYNC_MUTEX_LOCK mutex=${ce.sync_p ?? "?"} @ t=${ce.timestamp_us ?? 0}us CPU:${ce.cpu ?? 0}`,
+        });
+      }
+    }
+  }
+
+  if (combinedEdges.length === 0) {
+    return {
+      mode: "EVIDENCE_ONLY",
+      patternBadge: "EVIDENCE-ONLY (NO GRAPH EDGES)",
+      nodes: [],
+      edges: [],
+    };
+  }
+
+  const deadlockSet = new Set(graph.deadlock_threads || []);
+
+  // Prioritize deadlock-cycle edges, then MUTEX_WAITS_ON, IPC_WAITS_ON, INTERRUPT_PREEMPTED, PREEMPTED_BY
+  const rankedEdges = [...combinedEdges]
     .sort((a, b) => {
+      const aCycle = deadlockSet.has(a.src) && deadlockSet.has(a.dst) && a.edge_type === "MUTEX_WAITS_ON" ? 1 : 0;
+      const bCycle = deadlockSet.has(b.src) && deadlockSet.has(b.dst) && b.edge_type === "MUTEX_WAITS_ON" ? 1 : 0;
+      if (bCycle !== aCycle) return bCycle - aCycle;
       const weight = (t: string) =>
         t === "MUTEX_WAITS_ON" ? 4 : t === "IPC_WAITS_ON" ? 3 : t === "INTERRUPT_PREEMPTED" ? 2 : 1;
       const dw = weight(b.edge_type) - weight(a.edge_type);
@@ -316,15 +362,14 @@ export function buildCausalTopology(
     pushId(e.dst);
   }
 
-  const deadlockSet = new Set(graph.deadlock_threads || []);
   const cols = Math.min(3, Math.max(2, Math.ceil(nodeIds.length / 2)));
-  const width = 760;
-  const height = 340;
+  const width = 860;
+  const height = 360;
   const padX = 115;
-  const padY = 78;
+  const padY = 76;
   const usableW = width - padX * 2;
   const rows = Math.max(1, Math.ceil(nodeIds.length / cols));
-  const usableH = Math.max(100, height - padY * 2);
+  const usableH = Math.max(110, height - padY * 2);
 
   const posMap = new Map<string, PositionedTopologyNode>();
   nodeIds.forEach((id, idx) => {
@@ -348,18 +393,37 @@ export function buildCausalTopology(
     });
   });
 
+  const edgeKeys = new Set(rankedEdges.map((e) => `${e.src}->${e.dst}`));
+
   const positionedEdges: PositionedTopologyEdge[] = rankedEdges
     .map((edge, idx) => {
       const s = posMap.get(edge.src);
       const d = posMap.get(edge.dst);
       if (!s || !d) return null;
+
+      const dx = d.x - s.x;
+      const dy = d.y - s.y;
+      const len = Math.hypot(dx, dy) || 1;
+      const nx = -dy / len;
+      const ny = dx / len;
+      const hasReverse = edgeKeys.has(`${edge.dst}->${edge.src}`);
+      const lineOffset = hasReverse ? 14 : 0;
+      const labelOffset = hasReverse ? 24 : idx % 2 === 0 ? -12 : 14;
+
+      const x1 = s.x + nx * lineOffset;
+      const y1 = s.y + ny * lineOffset;
+      const x2 = d.x + nx * lineOffset;
+      const y2 = d.y + ny * lineOffset;
+
       return {
         id: `${edge.src}->${edge.dst}#${idx}`,
         edge,
-        x1: s.x,
-        y1: s.y,
-        x2: d.x,
-        y2: d.y,
+        x1,
+        y1,
+        x2,
+        y2,
+        labelX: (s.x + d.x) / 2 + nx * labelOffset,
+        labelY: (s.y + d.y) / 2 + ny * labelOffset,
       };
     })
     .filter((v): v is PositionedTopologyEdge => v !== null);

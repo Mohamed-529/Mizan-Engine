@@ -352,8 +352,8 @@ export function StatisticalRegressionWorkspace({ report, samples }: Props) {
             <thead>
               <tr>
                 <th>Job ID</th>
-                <th className="num">Baseline (µs)</th>
-                <th className="num">Candidate (µs)</th>
+                <th className="num">Baseline (<span style={{ textTransform: "none" }}>µs</span>)</th>
+                <th className="num">Candidate (<span style={{ textTransform: "none" }}>µs</span>)</th>
                 <th className="num">Delta</th>
                 <th>Phase Attribution</th>
                 <th className="num">Contract</th>

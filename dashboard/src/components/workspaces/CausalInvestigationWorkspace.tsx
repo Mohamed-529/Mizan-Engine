@@ -127,7 +127,7 @@ export function CausalInvestigationWorkspace({ report, onJumpToTrace }: Props) {
 
             <div className="graph-canvas-box">
               <svg
-                viewBox="0 0 760 340"
+                viewBox="0 0 860 360"
                 className="graph-svg"
                 role="img"
                 aria-label={`Causal wait-for graph for ${report.run_id} with ${topology.nodes.length} threads and ${topology.edges.length} edges`}
@@ -154,8 +154,6 @@ export function CausalInvestigationWorkspace({ report, onJumpToTrace }: Props) {
                     : STITCH_PALETTE.inconclusive;
                   const dash = isUnk ? "3,3" : isObs ? undefined : "6,4";
                   const marker = isUnk ? "url(#arrow-unk)" : isObs ? "url(#arrow-obs)" : "url(#arrow-inf)";
-                  const midX = (pe.x1 + pe.x2) / 2;
-                  const midY = (pe.y1 + pe.y2) / 2 + (idx % 2 === 0 ? -12 : 14);
                   const isSelected = selectedEdgeId === pe.id || (!selectedEdgeId && idx === 0);
 
                   return (
@@ -184,9 +182,9 @@ export function CausalInvestigationWorkspace({ report, onJumpToTrace }: Props) {
                         markerEnd={marker}
                       />
                       <rect
-                        x={midX - 78}
-                        y={midY - 11}
-                        width={156}
+                        x={pe.labelX - 69}
+                        y={pe.labelY - 10}
+                        width={138}
                         height={20}
                         rx={2}
                         fill={STITCH_PALETTE.panel}
@@ -194,12 +192,12 @@ export function CausalInvestigationWorkspace({ report, onJumpToTrace }: Props) {
                         strokeWidth={1}
                       />
                       <text
-                        x={midX}
-                        y={midY + 3}
+                        x={pe.labelX}
+                        y={pe.labelY + 3}
                         textAnchor="middle"
                         fill={STITCH_PALETTE.ink}
                         fontFamily="JetBrains Mono, monospace"
-                        fontSize="10"
+                        fontSize="9.5"
                       >
                         {pe.edge.edge_type} · {pe.edge.total_wait_us.toFixed(0)}µs
                       </text>
@@ -210,10 +208,10 @@ export function CausalInvestigationWorkspace({ report, onJumpToTrace }: Props) {
                 {topology.nodes.map((node) => (
                   <g key={node.id}>
                     <rect
-                      x={node.x - 74}
-                      y={node.y - 26}
-                      width={148}
-                      height={52}
+                      x={node.x - 68}
+                      y={node.y - 25}
+                      width={136}
+                      height={50}
                       rx={4}
                       fill={STITCH_PALETTE.panel}
                       stroke={node.isDeadlocked ? STITCH_PALETTE.fail : STITCH_PALETTE.ready}
