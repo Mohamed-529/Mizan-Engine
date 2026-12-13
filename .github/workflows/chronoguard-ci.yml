@@ -17,7 +17,7 @@ jobs:
         run: python3 -m unittest discover -s tests -v
       - name: Verify clean package install and CLI
         run: |
-          python3 -m pip install --no-build-isolation --no-deps -e .
+          python3 -m pip install --no-deps -e .
           chronoguard --help
       - name: Verify React dashboard TypeScript & Vite build
         working-directory: dashboard
