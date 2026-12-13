@@ -155,19 +155,15 @@ The repository's [side-by-side evaluation](docs/COMPETITIVE_VALIDATION.md) repor
 
 ## Product experience
 
-The interface brings together seven logical engineering experiences. These describe the product workflow, not a claim that seven separate redesigned pages have shipped.
+Mizan Engine ships a complete **5-workspace Sage Olive & Forest Clay engineering workstation** (`dashboard/`, built with React 18, TypeScript, Vite, and Recharts) connected to the live `chronoguard serve` HTTP API:
 
-| Experience | Purpose |
-| --- | --- |
-| Overview | Target connectivity, recent runs and release outcomes |
-| Experiment Studio | Configure baseline, candidate and performance contracts |
-| Regression Results | Understand the verdict and supporting measurements |
-| Causal Investigation | Explore critical paths and dependency evidence |
-| Kernel Trace Explorer | Inspect execution states, timelines and events |
-| Forensic Evidence | Review raw evidence, integrity and downloadable artifacts |
-| Release Gate & History | Reopen experiments and consume release decisions |
-
-The interface redesign is in progress. Final screenshots and demonstration links should reflect the actual approved implementation.
+| Workspace | Purpose | Screenshot |
+| --- | --- | --- |
+| **01 · Release Gate** | Target connectivity, release verdict (`PASS [0]` / `FAIL [1]` / `INCONCLUSIVE [2]`), contract checks, verification matrix, and engineering validation summary | ![01 Release Gate](docs/screenshots/01-release-gate.png) |
+| **02 · Regression** | Phase A `ClockCycles()` distribution histogram, per-job execution sequence, phase breakdown, Mann–Whitney U test, bootstrap CIs, and tail-spike windows | ![02 Statistical Regression](docs/screenshots/02-statistical-regression.png) |
+| **03 · Causal Graph** | Deterministic multi-hop causal attribution, `DIRECTLY_OBSERVED` / `INFERRED` / `UNKNOWN` dependency topology, confirmed AB/BA deadlock cycles, and evidence inspector | ![03 Causal Graph](docs/screenshots/03-causal-graph.png) |
+| **04 · Trace & Forensics** | Aligned baseline vs. candidate representative-job critical-path timelines, kernel-state filtering, zero-double-count partition invariants, and forensic report exports | ![04 Trace & Forensics](docs/screenshots/04-trace-forensics.png) |
+| **05 · Experiment Studio** | Orchestrate all 11 reference workload modes or authorized custom QNX binaries, configure timing contracts, and launch live A/B QNX 8.0 runs | ![05 Experiment Studio](docs/screenshots/05-experiment-studio.png) |
 
 ## Quickstart
 
@@ -222,17 +218,18 @@ python3 -m chronoguard suite --contract chronoguard.example.json
 
 ### C. Dashboard
 
-Use a Node.js version compatible with the dashboard dependencies.
+Requires Node.js 20+ (matching CI).
 
 ```bash
 cd dashboard
 npm ci
+npm test
 npm run build
 cd ..
-python3 -m chronoguard serve --listen-port 8080
+python3 -m chronoguard serve --bind 127.0.0.1 --listen-port 8080
 ```
 
-Open http://127.0.0.1:8080. The server binds to loopback by default.
+Open http://127.0.0.1:8080. The server binds to loopback (`127.0.0.1`) by default and keeps HTTP custom binary execution disabled (`403`) unless `--enable-custom-binaries` is explicitly passed in a trusted local environment.
 
 ### D. Bring your own application
 
@@ -261,7 +258,7 @@ The [example contract](chronoguard.example.json) defines performance requirement
 
 Forensic outputs include report.json, report.md, junit.xml, samples.json and, when captured, native .kev and decoded trace files.
 
-The [GitHub Actions workflow](.github/workflows/chronoguard-ci.yml) defines host tests, package installation, frontend build and a conditional self-hosted QNX job. The live badge above reflects workflow status. In the [first hosted run](https://github.com/Mohamed-529/Mizan-Engine/actions/runs/49082655221), 37/37 tests passed, but package installation failed because setuptools was missing with build isolation disabled; subsequent frontend and native jobs were skipped. This historical run is not evidence of green end-to-end CI. Native QNX validation requires an authorized target and runner.
+The [GitHub Actions workflow](.github/workflows/chronoguard-ci.yml) executes all `37` Python backend/security unit tests, clean editable package installation (`python3 -m pip install --no-deps -e .`) + `chronoguard --help`, all `15` frontend integration tests (`npm test`), and the production React/Vite build (`npm run build`). An earlier historical run ([49082655221](https://github.com/Mohamed-529/Mizan-Engine/actions/runs/49082655221)) failed on `--no-build-isolation` with missing `setuptools`; that packaging fix was verified green on GitHub-hosted CI in run [49096445516](https://github.com/Mohamed-529/Mizan-Engine/actions/runs/49096445516) (`7cf8d7bc`). The optional `qnx8-realtime-gate` job is strictly gated to `push` on `main` when an authorized self-hosted QNX 8.0 runner is configured, is blocked from running on public pull requests, and is skipped on standard GitHub-hosted runners.
 
 ## Security and operational boundaries
 
@@ -283,7 +280,7 @@ Mizan Engine starts with QNX 8.0. Future platform adapters could extend the meas
 - Causal conclusions depend on available native evidence; unsupported relationships must remain uncertain.
 - Statistical results depend on workload, sample size, baseline variability and instrumentation quality.
 - The documented endurance campaign covers 5m43s wall-clock; 30- and 60-minute campaigns are not established by the cited closure report.
-- Hosted CI and final redesigned UI integration must be verified on the final release commit.
+- Hosted GitHub Actions verifies Python tests, clean package installation, frontend integration tests, and production frontend builds; automated native QNX execution on hosted CI is not enabled without an authorized self-hosted QNX 8.0 runner.
 - This tool is not a substitute for hardware validation, safety engineering or certification.
 
 ## Documentation
@@ -299,6 +296,10 @@ Mizan Engine starts with QNX 8.0. Future platform adapters could extend the meas
 | [Competitive validation](docs/COMPETITIVE_VALIDATION.md) | Bounded side-by-side evaluation |
 | [Hardware validation](docs/HARDWARE_VALIDATION.md) | Architecture and physical deployment boundaries |
 | [Verification](docs/VERIFICATION_REPORT.md) | Engineering verification |
+| [Engineering showcase matrix](docs/ENGINEERING_SHOWCASE_MATRIX.md) | Capability-to-UI discoverability matrix |
+| [UI functionality parity](docs/UI_FUNCTIONALITY_PARITY.md) | Pre/post Stitch UI functionality parity |
+| [UI implementation report](docs/UI_IMPLEMENTATION_REPORT.md) | Stitch 5-workspace integration report |
+| [Final regression report](docs/FINAL_REGRESSION_REPORT.md) | G1–G15 acceptance gates and live QNX runs |
 | [Boolean gates](docs/BOOLEAN_GATE_REPORT.md) | Hackathon feasibility assessment |
 | [Release audit](docs/RELEASE_AUDIT.md) | Release and security checks |
 | [Third-party notices](docs/THIRD_PARTY_NOTICES.md) | Dependency attribution |

@@ -251,8 +251,8 @@ export function StatisticalRegressionWorkspace({ report, samples }: Props) {
                 }}
               />
               <Legend />
-              <Bar dataKey="baseline" name="Baseline Jobs" fill={STITCH_PALETTE.ready} radius={[2, 2, 0, 0]} />
-              <Bar dataKey="candidate" name="Candidate Jobs" fill={STITCH_PALETTE.fail} radius={[2, 2, 0, 0]} />
+              <Bar dataKey="baseline" name="Baseline Jobs" fill={STITCH_PALETTE.ready} radius={[2, 2, 0, 0]} isAnimationActive={false} />
+              <Bar dataKey="candidate" name="Candidate Jobs" fill={STITCH_PALETTE.fail} radius={[2, 2, 0, 0]} isAnimationActive={false} />
             </BarChart>
           </ResponsiveContainer>
         ) : vizMode === "sequence" ? (
@@ -275,8 +275,8 @@ export function StatisticalRegressionWorkspace({ report, samples }: Props) {
                 strokeDasharray="5 5"
                 label={{ value: "Deadline", fill: STITCH_PALETTE.inconclusive, fontSize: 11 }}
               />
-              <Line type="monotone" dataKey="baseline" name="Baseline (µs)" stroke={STITCH_PALETTE.ready} dot={false} strokeWidth={2} />
-              <Line type="monotone" dataKey="candidate" name="Candidate (µs)" stroke={STITCH_PALETTE.fail} dot={false} strokeWidth={2} />
+              <Line type="monotone" dataKey="baseline" name="Baseline (µs)" stroke={STITCH_PALETTE.ready} dot={false} strokeWidth={2} isAnimationActive={false} />
+              <Line type="monotone" dataKey="candidate" name="Candidate (µs)" stroke={STITCH_PALETTE.fail} dot={false} strokeWidth={2} isAnimationActive={false} />
             </LineChart>
           </ResponsiveContainer>
         ) : (
@@ -293,8 +293,8 @@ export function StatisticalRegressionWorkspace({ report, samples }: Props) {
                 }}
               />
               <Legend />
-              <Bar dataKey="baseline" name="Baseline (Mean µs)" fill={STITCH_PALETTE.ready} radius={[2, 2, 0, 0]} />
-              <Bar dataKey="candidate" name="Candidate (Mean µs)" fill={STITCH_PALETTE.fail} radius={[2, 2, 0, 0]} />
+              <Bar dataKey="baseline" name="Baseline (Mean µs)" fill={STITCH_PALETTE.ready} radius={[2, 2, 0, 0]} isAnimationActive={false} />
+              <Bar dataKey="candidate" name="Candidate (Mean µs)" fill={STITCH_PALETTE.fail} radius={[2, 2, 0, 0]} isAnimationActive={false} />
             </BarChart>
           </ResponsiveContainer>
         )}
