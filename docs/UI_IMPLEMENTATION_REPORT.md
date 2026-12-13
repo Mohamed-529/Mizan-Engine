@@ -1,0 +1,26 @@
+# Mizan Engine — Stitch UI Implementation Report
+
+## 1. Architecture & Design System Integration
+- **Design System Applied:** `stitch_mizan_real_time_systems_workstation` (**Sage Olive & Forest Clay**):
+  - **Chrome Navigation & Top Bar:** Deep Forest Moss (`#1B2B23`), recessed controls (`#13201A`), active moss (`#283E33`), emerald-teal indicator (`#2DD4BF`), `#E8F0EA` text.
+  - **Instrument Canvas & Panels:** Warm Sage-Cream (`#EFF3EE`), Alabaster-Sage panels (`#F8FAF7`), Botanical Mist recessed tracks (`#E3EAE2`), `#C8D4C9` `1px` hairlines, `Inter` UI typography + `JetBrains Mono` (`tabular-nums`) for all latencies, percentiles, thread IDs, and exit codes.
+  - **Semantic Status Palette:** Botanical Emerald (`#15803D` / `PASS [0]` / `ON_CPU`), Terracotta Crimson (`#C2410C` / `FAIL [1]` / `MUTEX_WAIT`), Warm Ochre (`#B45309` / `INCONCLUSIVE [2]` / `IPC_WAIT`), Deep Teal-Pine (`#0F766E` / `READY`), Muted Slate (`#64748B` / `SLEEP_WAIT`).
+- **Self-Contained Build:** Zero external CDN scripts (`cdn.tailwindcss.com` or Google Font icon CDNs removed); bundled cleanly via Vite + React 18 + TypeScript + `lucide-react` + `recharts`.
+
+## 2. Implemented Modules
+- [dashboard/index.html](../dashboard/index.html): Updated workstation title (`Mizan Engine — QNX 8.0 Real-Time Regression & Causal Workstation`).
+- [dashboard/src/types.ts](../dashboard/src/types.ts): Strict TypeScript contracts (`0 any`) covering `GateReport`, `DistributionSummary`, `CausalGraphSummary`, `CriticalPathDiff`, `TimingContract`, `SamplePoint`, and `WorkspaceId`.
+- [dashboard/src/data/showcaseCatalog.ts](../dashboard/src/data/showcaseCatalog.ts): Source- and artifact-backed catalog for all 11 `ALLOWED_WORKLOAD_MODES`, 18 `FailureCategory` enums, 14-area detection matrix, repeatability/soak/hardware evidence, bounded competitive validation (`kevscope`, `qnx-rtcheck`, QNX System Profiler, Percepio, Rapita RVS), and RTOS roadmap.
+- [dashboard/src/lib/workstationLogic.ts](../dashboard/src/lib/workstationLogic.ts): Pure deterministic helpers (`createRequestSequencer`, `formatUs`/`formatPct`/`formatCount` distinguishing `0` from `Unavailable`, `validateExperimentConfig`, `computeLatencyHistogram`, `computeTailSpikeWindows`, `buildCausalTopology`, `mapFindingToKernelState`, `STITCH_PALETTE`).
+- [dashboard/src/components/WorkstationShell.tsx](../dashboard/src/components/WorkstationShell.tsx): Collapsible left forest rail, persistent `48px` context bar, searchable/filterable `History (N)` drawer, and non-silent system state banners.
+- [dashboard/src/components/workspaces/ReleaseGateWorkspace.tsx](../dashboard/src/components/workspaces/ReleaseGateWorkspace.tsx): Workspace `01` — Verdict banner, expandable contract checks, 4 KPI cards, searchable/filterable Verification Matrix, and progressive-disclosure `Engineering Validation & Evidence Showcase`.
+- [dashboard/src/components/workspaces/StatisticalRegressionWorkspace.tsx](../dashboard/src/components/workspaces/StatisticalRegressionWorkspace.tsx): Workspace `02` (lazy-loaded) — 6-card percentile/Mann-Whitney strip, 3-tab visualization switcher (`Latency Distribution`, `Per-Job Execution Sequence`, `Execution Phase Breakdown`), extended metrics drawer, and Top Tail-Spike Windows table.
+- [dashboard/src/components/workspaces/CausalInvestigationWorkspace.tsx](../dashboard/src/components/workspaces/CausalInvestigationWorkspace.tsx): Workspace `03` (lazy-loaded) — Findings navigator, 2/3 interactive Wait-For Topology SVG (`DIRECTLY_OBSERVED` / `INFERRED` / `UNKNOWN`) with automatic `Evidence-Only` fallback, `Selected Finding & Edge` inspector, `Jump to Kernel Trace Timeline`, and `Native Event Evidence` table.
+- [dashboard/src/components/workspaces/KernelTraceWorkspace.tsx](../dashboard/src/components/workspaces/KernelTraceWorkspace.tsx) & [dashboard/src/components/CriticalPathTimeline.tsx](../dashboard/src/components/CriticalPathTimeline.tsx): Workspace `04` (lazy-loaded) — Synchronized Baseline/Candidate timelines, shared microsecond ruler, zoom `1.0x–5.0x`, state filtering, `Selected Segment Inspector`, `State Attribution & Partition Invariant` table, and collapsible `Phase B Integrity & Supported Report Downloads` drawer.
+- [dashboard/src/components/workspaces/ExperimentStudioWorkspace.tsx](../dashboard/src/components/workspaces/ExperimentStudioWorkspace.tsx): Workspace `05` — Reference (all 11 modes) vs Custom QNX Binary configurator, full `TimingContract` validation, `403` security boundary feedback, and live QNX 8.0 execution lifecycle.
+
+## 3. Reliability & Performance Hardening Resolved
+- **Stale Async Run Protection:** Monotonic `createRequestSequencer()` prevents out-of-order `/api/runs/:id` responses from overwriting newer selections.
+- **Zero-vs-Missing Clarity:** `0.0 µs` / `0` renders explicitly; `null`/`undefined`/`NaN` renders `Unavailable`.
+- **Bundle Splitting:** Workspaces `02`, `03`, and `04` are lazy-loaded via `React.lazy` + `Suspense`, eliminating the single >500 kB chunk warning (`index.js` reduced to `211.58 kB` / `64.42 kB` gzip).
+- **Accessibility:** Keyboard-navigable SVG edges (`tabIndex={0}`, Enter/Space), `Escape` closes drawers and clears segment selection, `aria-current="page"`, `aria-expanded`, `aria-live="polite"`, `:focus-visible` outlines, and `@media (prefers-reduced-motion: reduce)`.
