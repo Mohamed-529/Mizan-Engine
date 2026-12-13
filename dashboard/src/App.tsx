@@ -8,7 +8,7 @@ import {
   Play,
   RefreshCw,
   ShieldAlert,
-  ShieldCheck,
+  History, Layers, ScanLine, FileDown,
   Terminal,
 } from "lucide-react";
 import {
@@ -36,6 +36,7 @@ const SCENARIOS = [
 ];
 
 export default function App() {
+  const [query, setQuery] = useState("");
   const [health, setHealth] = useState<HealthInfo | null>(null);
   const [runs, setRuns] = useState<RunListItem[]>([]);
   const [selectedId, setSelectedId] = useState<string>("");
@@ -173,30 +174,34 @@ export default function App() {
 
   const report = detail?.report;
 
+  const visibleRuns = runs.filter(r => [r.run_id, r.status].some(value =>
+    value.toLowerCase().includes(query.trim().toLowerCase())
+  ));
+
   return (
     <div className="app-shell">
       <aside className="sidebar">
         <div className="brand">
-          <ShieldCheck size={24} color="#38bdf8" />
+          <span className="mark"><Activity size={26} /></span>
           <div>
-            <div className="brand-title">ChronoGuard</div>
-            <div className="brand-sub">QNX 8.0 Real-Time Regression Engine</div>
+            <div className="brand-title">Mizan Engine</div>
+            <div className="brand-sub">ChronoGuard · QNX 8.0</div>
           </div>
         </div>
 
-        <div className="health-pill">
+        <div className="health-pill" role="status">
           <span className={`dot ${health?.connected ? "ok" : "err"}`} />
           <div style={{ overflow: "hidden" }}>
             <div className="mono" style={{ fontWeight: 600 }}>
               {health?.connected ? "QNX 8.0 Target Online" : "QNX Target Offline"}
             </div>
             <div className="mono" style={{ fontSize: 10, color: "var(--muted)" }}>
-              {health?.host || "127.0.0.1:2222"}
+              {health?.host || "Host unavailable"}
             </div>
           </div>
         </div>
 
-        <div className="runner-card">
+        <div className="runner-card" id="experiment">
           <div className="section-label" style={{ display: "flex", alignItems: "center", gap: 6 }}>
             <Terminal size={12} /> Live QNX 8.0 Experiment
           </div>
@@ -205,7 +210,7 @@ export default function App() {
               type="button"
               className={`btn ${execType === "reference" ? "" : "btn-ghost"}`}
               style={{ padding: "5px 6px", fontSize: 11 }}
-              onClick={() => setExecType("reference")}
+              aria-pressed={execType === "reference"} onClick={() => setExecType("reference")}
             >
               Reference
             </button>
@@ -213,7 +218,7 @@ export default function App() {
               type="button"
               className={`btn ${execType === "custom_binary" ? "" : "btn-ghost"}`}
               style={{ padding: "5px 6px", fontSize: 11 }}
-              onClick={() => setExecType("custom_binary")}
+              aria-pressed={execType === "custom_binary"} onClick={() => setExecType("custom_binary")}
             >
               Custom Binary
             </button>
@@ -300,11 +305,14 @@ export default function App() {
           {runError && <div style={{ fontSize: 11, color: "#f87171" }}>{runError}</div>}
         </div>
 
-        <div className="section-label">Forensic Runs ({runs.length})</div>
+        <div className="section-label history"><History size={15}/> Forensic runs <span>{runs.length}</span></div>
+        {runs.length > 0 && <input className="search" type="search" aria-label="Filter runs by ID or status" placeholder="Filter by run ID or status" value={query} onChange={e => setQuery(e.target.value)} />}
+        {!runs.length && <div className="hint">No runs listed</div>}
+        {runs.length > 0 && !visibleRuns.length && <div className="hint">No matching runs</div>}
         <div className="run-list">
-          {runs.map((r) => (
+          {visibleRuns.map((r) => (
             <button
-              key={r.run_id}
+              key={r.run_id} title={r.run_id} aria-current={selectedId === r.run_id}
               className={`run-item ${selectedId === r.run_id ? "active" : ""}`}
               onClick={() => setSelectedId(r.run_id)}
             >
@@ -325,10 +333,37 @@ export default function App() {
       </aside>
 
       <main className="main">
-        {!report ? (
-          <div className="panel">
-            {loading ? "Loading QNX 8.0 forensic bundle..." : "Select or execute a live QNX 8.0 run."}
+        <header className="workspace">
+          <div>
+            <div className="eyebrow">Real-time regression</div>
+            <h1>{report ? "Run analysis" : "Experiment workspace"}</h1>
+            {report && <div className="mono run-id">{report.run_id}</div>}
           </div>
+          {report && <nav aria-label="Report sections">
+            <a href="#metrics">Metrics</a><a href="#latency">Latency</a>
+            {report.critical_path_diff && <a href="#trace">Critical path</a>}<a href="#evidence">Evidence</a>
+          </nav>}
+        </header>
+        {!report ? (
+          <>
+          <section className="welcome" aria-live="polite">
+            <svg viewBox="0 0 800 180" aria-hidden="true">
+              {Array.from({length: 26}, (_, i) => (
+                <path key={i} fill="none" stroke="currentColor" strokeWidth="1.25"
+                  opacity={0.25 + i / 36}
+                  d={`M0 96 Q150 ${95-i} 224 94 T${305+i*3} ${87-i*2} Q${365+i*2} ${-76+i*7} 414 90 S${475+i*2} ${200-i*6} 540 95 S690 93 800 91`}/>
+              ))}
+            </svg>
+            <h2>{loading ? "Loading forensic bundle…" : "Select a run or start an experiment"}</h2>
+            <p>Compare baseline and candidate timing against your QNX 8.0 deadline contract.</p>
+            {!loading && <a className="btn" href="#experiment"><Terminal size={16}/> Configure experiment</a>}
+          </section>
+          <div className="guide">
+            <article><Layers/><h3>Compare timing</h3>Review latency percentiles, jitter and deadline misses.</article>
+            <article><ScanLine/><h3>Inspect traces</h3>Follow the critical path and check kernel evidence.</article>
+            <article><FileDown/><h3>Export results</h3>Download Markdown, JUnit XML or the JSON bundle.</article>
+          </div>
+          </>
         ) : (
           <>
             <div className={`verdict-banner ${report.status}`}>
@@ -392,7 +427,7 @@ export default function App() {
               </span>
             </div>
 
-            <div className="kpi-grid">
+            <div className="kpi-grid" id="metrics">
               <div className="kpi-card">
                 <div className="kpi-label">P95 Latency (Cand vs Base)</div>
                 <div className="kpi-val mono">{report.comparison.candidate.p95_us.toFixed(1)} us</div>
@@ -444,7 +479,7 @@ export default function App() {
               </div>
             </div>
 
-            <div className="charts-grid">
+            <div className="charts-grid" id="latency">
               <div className="panel">
                 <div className="panel-header">
                   <div className="panel-title">
@@ -455,6 +490,9 @@ export default function App() {
                     Deadline: {report.contract.deadline_us} us
                   </span>
                 </div>
+                {timelineData.length === 0 ? (
+                  <div className="hint">No per-job samples in this bundle.</div>
+                ) : (
                 <ResponsiveContainer width="100%" height={270}>
                   <LineChart data={timelineData}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#1f2b3e" />
@@ -474,7 +512,7 @@ export default function App() {
                       type="monotone"
                       dataKey="baseline"
                       name="Baseline"
-                      stroke="#38bdf8"
+                      stroke="#58dec8"
                       dot={false}
                       strokeWidth={2}
                     />
@@ -482,18 +520,22 @@ export default function App() {
                       type="monotone"
                       dataKey="candidate"
                       name="Candidate"
-                      stroke="#f97316"
+                      stroke="#ffad66"
                       dot={false}
                       strokeWidth={2}
                     />
                   </LineChart>
                 </ResponsiveContainer>
+                )}
               </div>
 
               <div className="panel">
                 <div className="panel-header">
                   <div className="panel-title">Execution Phase Breakdown (Mean us)</div>
                 </div>
+                {timelineData.length === 0 ? (
+                  <div className="hint">No per-job samples in this bundle.</div>
+                ) : (
                 <ResponsiveContainer width="100%" height={270}>
                   <BarChart data={phaseData}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#1f2b3e" />
@@ -503,19 +545,20 @@ export default function App() {
                       contentStyle={{ background: "#0f1520", border: "1px solid #1f2b3e", fontSize: 12 }}
                     />
                     <Legend />
-                    <Bar dataKey="baseline" name="Baseline" fill="#38bdf8" radius={[4, 4, 0, 0]} />
-                    <Bar dataKey="candidate" name="Candidate" fill="#f97316" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="baseline" name="Baseline" fill="#58dec8" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="candidate" name="Candidate" fill="#ffad66" radius={[4, 4, 0, 0]} />
                   </BarChart>
                 </ResponsiveContainer>
+                )}
               </div>
             </div>
 
-            <CriticalPathTimeline
+            <div id="trace"><CriticalPathTimeline
               diff={report.critical_path_diff}
               deadlineUs={report.contract.deadline_us}
-            />
+            /></div>
 
-            <div className="panel">
+            <div className="panel" id="evidence">
               <div className="panel-header">
                 <div className="panel-title">
                   Deterministic Causal Attribution & QNX 8.0 Kernel Trace Evidence
