@@ -1,6 +1,23 @@
+export type WorkspaceId =
+  | "release_gate"
+  | "regression"
+  | "causal"
+  | "trace"
+  | "studio";
+
+export type GateStatus = "PASS" | "FAIL" | "INCONCLUSIVE";
+
+export type KernelStateName =
+  | "ON_CPU"
+  | "READY"
+  | "MUTEX_WAIT"
+  | "IPC_WAIT"
+  | "SLEEP_WAIT"
+  | "OTHER_BLOCKED";
+
 export interface RunListItem {
   run_id: string;
-  status: "PASS" | "FAIL" | "INCONCLUSIVE";
+  status: GateStatus;
   exit_code: number;
   timestamp_utc: string;
   p95_base_us: number;
@@ -25,6 +42,12 @@ export interface DistributionSummary {
   deadline_misses: number;
   deadline_miss_rate: number;
   functional_failures: number;
+  tail_outlier_count?: number;
+  release_jitter_p95_us?: number;
+  soak_slope_us_per_job?: number;
+  soak_early_vs_late_delta_us?: number;
+  soak_rank_corr?: number;
+  throughput_jps?: number;
 }
 
 export interface TraceEvidenceItem {
@@ -43,6 +66,7 @@ export interface TraceSummary {
   duration_us: number;
   cycles_per_sec: number;
   target_pid: number | null;
+  thread_names?: Record<string, string>;
   ready_wait_total_us: number;
   ready_wait_max_us: number;
   ready_wait_count: number;
@@ -74,7 +98,7 @@ export interface CausalFinding {
 }
 
 export interface CriticalPathSegment {
-  state: "ON_CPU" | "READY" | "MUTEX_WAIT" | "IPC_WAIT" | "SLEEP_WAIT" | "OTHER_BLOCKED";
+  state: KernelStateName;
   start_us: number;
   end_us: number;
   duration_us: number;
@@ -135,22 +159,87 @@ export interface CriticalPathDiff {
   double_count_check_passed: boolean;
 }
 
+export interface CausalGraphNode {
+  pid: number;
+  tid: number;
+  priority: number;
+}
+
+export interface CausalGraphEdge {
+  src: string;
+  dst: string;
+  edge_type: string;
+  evidence_level: "DIRECTLY_OBSERVED" | "INFERRED" | "UNKNOWN" | string;
+  count: number;
+  total_wait_us: number;
+  max_wait_us: number;
+  sample_timestamp_us: number;
+  sample_cpu: number;
+  detail: string;
+}
+
+export interface TransitiveChain {
+  chain_type: string;
+  evidence_level: string;
+  hops: string[];
+  summary: string;
+  sample_timestamp_us: number;
+}
+
+export interface DeadlockCycleEdge {
+  waiter?: string;
+  owner?: string;
+  sync_p?: string;
+  timestamp_us?: number;
+  cpu?: number;
+}
+
+export interface CausalGraphSummary {
+  target_pid: number | null;
+  nodes: Record<string, CausalGraphNode>;
+  edges: CausalGraphEdge[];
+  transitive_chains: TransitiveChain[];
+  deadlock_detected: boolean;
+  deadlock_classification?: string;
+  deadlock_threads: string[];
+  deadlock_cycle_edges?: DeadlockCycleEdge[];
+  deadlock_detail: string;
+  interrupt_events: number;
+  interrupt_total_us: number;
+  interrupt_ist_events?: number;
+  interrupt_ist_total_us?: number;
+  memory_ker_calls: number;
+  memory_ipc_wait_us?: number;
+  cpu_migrations: number;
+}
+
+export interface TimingContract {
+  name: string;
+  deadline_us: number;
+  max_p95_us: number;
+  max_p99_us: number;
+  max_jitter_us?: number;
+  max_deadline_miss_rate?: number;
+  max_p95_regression_pct?: number;
+  max_p99_regression_pct?: number;
+  min_effect_us?: number;
+  alpha?: number;
+  max_baseline_cv?: number;
+  max_trace_overhead_pct?: number;
+  min_samples_per_run?: number;
+  runs: number;
+  iterations: number;
+  warmup: number;
+  period_us?: number;
+}
+
 export interface GateReport {
   run_id: string;
-  status: "PASS" | "FAIL" | "INCONCLUSIVE";
+  status: GateStatus;
   exit_code: number;
   reasons: string[];
   trace_overhead_pct: number | null;
-  contract: {
-    name: string;
-    deadline_us: number;
-    max_p95_us: number;
-    max_p99_us: number;
-    max_jitter_us: number;
-    runs: number;
-    iterations: number;
-    warmup: number;
-  };
+  contract: TimingContract;
   environment: {
     target_host: string;
     target_uname: string;
@@ -187,6 +276,10 @@ export interface GateReport {
   candidate_trace: TraceSummary | null;
   findings: CausalFinding[];
   critical_path_diff?: CriticalPathDiff | null;
+  causal_graph_diff?: {
+    baseline: CausalGraphSummary | null;
+    candidate: CausalGraphSummary | null;
+  } | null;
 }
 
 export interface SamplePoint {
@@ -198,6 +291,7 @@ export interface SamplePoint {
   deadline_us: number;
   deadline_missed: boolean;
   functional_ok: boolean;
+  release_jitter_us?: number;
 }
 
 export interface RunDetailPayload {

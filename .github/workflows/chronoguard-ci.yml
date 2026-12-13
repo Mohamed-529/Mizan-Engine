@@ -1,9 +1,12 @@
-name: ChronoGuard QNX 8.0 Real-Time Release Gate
+name: Mizan Engine — QNX 8.0 Real-Time Release Gate
 
 on:
   pull_request:
   push:
     branches: [main]
+
+permissions:
+  contents: read
 
 jobs:
   unit-tests:
@@ -19,16 +22,26 @@ jobs:
         run: |
           python3 -m pip install --no-deps -e .
           chronoguard --help
-      - name: Verify React dashboard TypeScript & Vite build
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: dashboard/package-lock.json
+      - name: Verify React dashboard TypeScript, integration tests & Vite build
         working-directory: dashboard
         run: |
           npm ci --no-audit --no-fund
+          npm test
           npm run build
 
   qnx8-realtime-gate:
     needs: unit-tests
     runs-on: [self-hosted, qnx8]
-    if: vars.QNX_TARGET_HOST != ''
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      github.repository == 'Mohamed-529/Mizan-Engine' &&
+      vars.QNX_TARGET_HOST != ''
     steps:
       - uses: actions/checkout@v4
       - name: Cross-compile QNX 8.0 target binaries
