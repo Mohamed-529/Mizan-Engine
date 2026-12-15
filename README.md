@@ -10,6 +10,32 @@
 
 Mizan Engine is an open-source developer tool that compares baseline and candidate software on a real QNX 8.0 target, detects timing regressions, investigates their causes using native kernel evidence, and returns a machine-readable release decision. Its decision core is deterministic and has no LLM dependency.
 
+[**Watch the walkthrough**](https://youtu.be/U6SyXdHs9Os) · [**Engineering evidence**](docs/FINAL_TECHNICAL_CLOSURE.md) · [**Benchmarks**](docs/BENCHMARKS.md) · [**Quickstart**](#quickstart)
+
+![Mizan Engine release gate workstation](docs/screenshots/01-release-gate.png)
+
+## The 60-second case
+
+A functionally correct release can still violate real-time deadlines. Mizan Engine turns native QNX measurements and kernel traces into an explainable release decision, with no LLM dependency.
+
+| Controlled evidence | Reported result |
+| --- | ---: |
+| Injected regressions detected | 5/5 |
+| Clean endurance campaign | 30,000 jobs |
+| Functional and deadline failures during endurance | 0 each |
+| Mean diagnostic instrumentation overhead | 1.41% |
+| Backend and frontend automated tests | 52 |
+
+### One regression, explained in numbers
+
+The external sensor application remained functionally correct but its P95 latency rose from **356.5 µs to 2,750.1 µs**.
+
+- Latency increase = (2,750.1 − 356.5) / 356.5 × 100 ≈ **671.4%**.
+- Candidate deadline misses: **90/90**.
+- Release decision: **FAIL**.
+
+These are controlled, repository-reported QNX 8.0 virtual-target measurements, not physical hardware certification or universal accuracy guarantees.
+
 [Capabilities](#capabilities) · [Architecture](#architecture) · [Evidence](#measured-results) · [Quickstart](#quickstart) · [CI](#ci-and-release-gating) · [Limitations](#limitations) · [Documentation](#documentation)
 
 ## Why timing correctness matters
@@ -266,11 +292,13 @@ The documented safeguards include allow-listed workload modes, SSH argument vali
 
 Use a trusted local or isolated engineering environment. Do not expose the execution API or a privileged QNX target to untrusted users. Repository audit reports are not independent security certification.
 
-## Applications and future vision
+## Business potential and future vision
 
-Potential applications include automotive controllers, robotics, industrial automation, medical devices, aerospace and telecommunications. These are relevant engineering domains, not claims of customers, certified deployments or production adoption.
+**Target users:** embedded software developers, performance engineers and release teams in automotive, robotics and industrial automation.
 
-Mizan Engine starts with QNX 8.0. Future platform adapters could extend the measurement and evidence model to Linux PREEMPT_RT, FreeRTOS, Zephyr and other real-time operating systems. These are roadmap opportunities, not supported platforms today.
+**Proposed business model:** MIT-licensed core with optional paid enterprise CI integration, centralized regression history and engineering support. Validate willingness to pay through pilots measuring investigation time, reproducibility and prevented timing regressions. These are commercial hypotheses, not existing customers or revenue.
+
+Mizan Engine complements native QNX profiling rather than replacing it. Future adapters for Linux PREEMPT_RT, FreeRTOS and Zephyr are roadmap opportunities, not supported platforms today.
 
 ## Limitations
 
